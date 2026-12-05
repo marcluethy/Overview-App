@@ -6,7 +6,7 @@
   'use strict';
 
   const STORE_KEY = 'zeitkonten.v1';
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.2.1';
   const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
   const MONTHS_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
   const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -247,8 +247,8 @@
         <div class="grow"><div class="t">${esc(c.name)}</div>
           <div class="s">${fmtDays(open[c.id])} Tage · seit ${lastClosureText(c.id)}</div></div>
         <span class="num free">${fmtH(open[c.id])}</span>
-        <button class="btn small secondary" data-close="${c.id}">Abschliessen</button>
-      </li>`).join('')}</ul></section>`;
+      </li>`).join('')}</ul>
+      <div class="small muted" style="margin-top:6px">Abschliessen (auf Null stellen) unter «Mehr».</div></section>`;
   }
   function lastClosureText(catId) {
     const cl = state.closures.filter(x => x.cat === catId).sort((a, b) => b.at - a.at)[0];
@@ -307,7 +307,6 @@
     bindBackupWarning();
     bindPeriodCard();
     bindTimer();
-    $view.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => closeFree(b.dataset.close)));
   };
   function bindTimer() {
     $view.querySelectorAll('[data-start]').forEach(b => b.addEventListener('click', () => {
@@ -651,6 +650,28 @@
     const a = document.getElementById('go-backup');
     a && a.addEventListener('click', (e) => { e.preventDefault(); exportBackup(); });
   }
+  function renderFreeSettings() {
+    const open = openFree();
+    const cats = state.categories.filter(c => open[c.id]);
+    if (!cats.length && !state.closures.length) return '';
+    return `<section class="card"><h2>Freizeit-Zähler abschliessen</h2>
+      ${cats.length ? `<ul class="list">${cats.map(c => `<li>
+        <span class="dot" style="background:${esc(c.color)}"></span>
+        <div class="grow"><div class="t">${esc(c.name)}</div><div class="s">seit ${lastClosureText(c.id)}</div></div>
+        <span class="num free">${fmtH(open[c.id])}</span>
+        <button class="btn small secondary" data-close="${c.id}">Abschliessen</button></li>`).join('')}</ul>`
+        : '<div class="small muted">Keine offenen Freizeit-Zähler.</div>'}
+      ${state.closures.length ? `<div class="small muted" style="margin:14px 0 2px">Bisherige Abschlüsse</div>
+        <ul class="list">${[...state.closures].sort((a, b) => b.at - a.at).map(cl => `<li>
+          <span class="dot" style="background:${esc(cat(cl.cat).color)}"></span>
+          <div class="grow"><div class="t">${esc(cat(cl.cat).name)}</div>
+            <div class="s">${fmtDate(toISO(new Date(cl.at)))} · ${cl.count} Einträge</div></div>
+          <span class="num free">${fmtH(cl.min)}</span>
+          <button class="iconbtn" data-undo="${cl.id}" title="Rückgängig">↺</button></li>`).join('')}</ul>
+        <div class="small muted" style="margin-top:6px">↺ öffnet einen Abschluss wieder; die Stunden zählen dann wieder im Zähler.</div>` : ''}
+    </section>`;
+  }
+
   function renderSettings() {
     const st = state.settings;
     const catRow = (c) => `<li>
@@ -683,15 +704,7 @@
         <button class="btn small" id="nc-add">Hinzufügen</button>
       </section>
 
-      ${state.closures.length ? `<section class="card"><h2>Abschlüsse Freizeit-Zähler</h2>
-        <ul class="list">${[...state.closures].sort((a, b) => b.at - a.at).map(cl => `<li>
-          <span class="dot" style="background:${esc(cat(cl.cat).color)}"></span>
-          <div class="grow"><div class="t">${esc(cat(cl.cat).name)}</div>
-            <div class="s">${fmtDate(toISO(new Date(cl.at)))} · ${cl.count} Einträge</div></div>
-          <span class="num free">${fmtH(cl.min)}</span>
-          <button class="iconbtn" data-undo="${cl.id}" title="Rückgängig">↺</button></li>`).join('')}</ul>
-        <div class="small muted" style="margin-top:6px">↺ öffnet einen Abschluss wieder; die Stunden zählen dann wieder im Zähler.</div>
-      </section>` : ''}
+      ${renderFreeSettings()}
 
       <section class="card"><h2>Datensicherung</h2>
         <p class="small muted" style="margin-top:0">Alle Daten liegen nur lokal auf diesem Gerät. Sichere regelmässig eine Kopie
@@ -750,6 +763,7 @@
         color: document.getElementById('nc-color').value, archived: false });
       save(); render(); toast('Kategorie hinzugefügt');
     };
+    $view.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => closeFree(b.dataset.close)));
     $view.querySelectorAll('[data-undo]').forEach(b => b.addEventListener('click', () => {
       const cl = state.closures.find(x => x.id === b.dataset.undo);
       if (!cl || !confirm(`Abschluss «${cat(cl.cat).name}» (${fmtH(cl.min)} h) rückgängig machen?`)) return;
