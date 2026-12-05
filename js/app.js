@@ -6,7 +6,7 @@
   'use strict';
 
   const STORE_KEY = 'zeitkonten.v1';
-  const APP_VERSION = '1.1.0';
+  const APP_VERSION = '1.1.1';
   const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
   const MONTHS_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
   const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -909,7 +909,7 @@
 
   // ---------- Start ----------
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { state = load(); if (ui.view !== 'add') render(); } });
   window.__zeitkonten = { get state() { return state; }, parseHours, fmtH };
