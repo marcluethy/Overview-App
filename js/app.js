@@ -1,0 +1,828 @@
+/* Zeitkonten – persönliche Stundenübersicht
+ * Alle Daten bleiben lokal auf dem Gerät (localStorage).
+ * Saldo = Sanität (eingezahlt) − Ausgleich (abgebaut).
+ */
+(() => {
+  'use strict';
+
+  const STORE_KEY = 'zeitkonten.v1';
+  const APP_VERSION = '1.0.0';
+  const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+  const MONTHS_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
+  const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+  const SIDE_LABEL = { plus: 'Sanität (Einzahlung)', minus: 'Ausgleich (Abbau)' };
+
+  // ---------- Daten ----------
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+  function defaultState() {
+    return {
+      version: 1,
+      settings: { hoursPerDay: 8.4, startBalanceMin: 0, lastBackup: null },
+      categories: [
+        { id: 'san', name: 'Sanität Basel', side: 'plus', color: '#0f766e', archived: false },
+        { id: 'privat', name: 'Privat', side: 'minus', color: '#64748b', archived: false },
+        { id: 'sgnor', name: 'SGNOR', side: 'minus', color: '#7c3aed', archived: false },
+        { id: 'src', name: 'SRC', side: 'minus', color: '#dc2626', archived: false },
+        { id: 'katamed', name: 'KATAMED', side: 'minus', color: '#d97706', archived: false },
+      ],
+      entries: [],
+      timer: null,
+    };
+  }
+
+  function load() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (!raw) return defaultState();
+      const s = JSON.parse(raw);
+      const d = defaultState();
+      return {
+        ...d, ...s,
+        settings: { ...d.settings, ...(s.settings || {}) },
+        categories: Array.isArray(s.categories) ? s.categories : d.categories,
+        entries: Array.isArray(s.entries) ? s.entries : [],
+      };
+    } catch (e) {
+      console.error(e);
+      return defaultState();
+    }
+  }
+
+  let state = load();
+  function save() { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+
+  // Speicher als "dauerhaft" anfragen, damit der Browser nichts löscht
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+  const cat = (id) => state.categories.find(c => c.id === id) || { id, name: '(gelöscht)', side: 'minus', color: '#999' };
+  const signed = (e) => (cat(e.cat).side === 'plus' ? e.min : -e.min);
+
+  // ---------- Formatierung ----------
+  const pad = (n) => String(n).padStart(2, '0');
+  function fmtH(min, withSign = false) {
+    const neg = min < 0;
+    const a = Math.round(Math.abs(min));
+    const s = `${Math.floor(a / 60)}:${pad(a % 60)}`;
+    if (withSign) return (neg ? '−' : a === 0 ? '±' : '+') + s;
+    return (neg ? '−' : '') + s;
+  }
+  function fmtDays(min) {
+    const d = min / 60 / state.settings.hoursPerDay;
+    return ((Math.round(d * 10) / 10) || 0).toLocaleString('de-CH', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  }
+  const todayISO = () => toISO(new Date());
+  function toISO(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+  function fmtDate(iso, withWeekday = true) {
+    const [y, m, d] = iso.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return (withWeekday ? WEEKDAYS[dt.getDay()] + ', ' : '') + `${pad(d)}.${pad(m)}.${y}`;
+  }
+  const fmtTime = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const cls = (min) => (min > 0 ? 'pos' : min < 0 ? 'neg' : '');
+
+  /** "2:30", "2.5", "2,5", "45m", "1h 15" → Minuten */
+  function parseHours(str) {
+    if (str == null) return NaN;
+    let s = String(str).trim().toLowerCase().replace(/\s+/g, '');
+    if (!s) return NaN;
+    let m;
+    if ((m = s.match(/^(\d+):(\d{1,2})$/))) return +m[1] * 60 + +m[2];
+    if ((m = s.match(/^(\d+)h(\d{1,2})?m?$/))) return +m[1] * 60 + (+m[2] || 0);
+    if ((m = s.match(/^(\d+)m(in)?$/))) return +m[1];
+    s = s.replace(',', '.').replace(/h$/, '');
+    const n = parseFloat(s);
+    return /^\d*\.?\d+$/.test(s) ? Math.round(n * 60) : NaN;
+  }
+  function parseNum(str) {
+    const s = String(str ?? '').trim().replace(',', '.');
+    return /^-?\d*\.?\d+$/.test(s) ? parseFloat(s) : NaN;
+  }
+  const minToInput = (min) => fmtH(min);
+
+  // ---------- Berechnungen ----------
+  const inMonth = (e, y, m) => e.date.startsWith(`${y}-${pad(m + 1)}-`);
+  const inYear = (e, y) => e.date.startsWith(`${y}-`);
+
+  function sums(entries) {
+    let plus = 0, minus = 0;
+    const byCat = {};
+    for (const e of entries) {
+      const c = cat(e.cat);
+      if (c.side === 'plus') plus += e.min; else minus += e.min;
+      byCat[e.cat] = (byCat[e.cat] || 0) + e.min;
+    }
+    return { plus, minus, saldo: plus - minus, byCat };
+  }
+  const balanceBefore = (iso) => state.settings.startBalanceMin +
+    state.entries.filter(e => e.date < iso).reduce((a, e) => a + signed(e), 0);
+  const totalBalance = () => state.settings.startBalanceMin + state.entries.reduce((a, e) => a + signed(e), 0);
+  const sortedEntries = (list) => [...list].sort((a, b) => (b.date.localeCompare(a.date)) || ((b.start || 0) - (a.start || 0)) || (b.created || 0) - (a.created || 0));
+  const activeCats = (side) => state.categories.filter(c => !c.archived && (!side || c.side === side));
+
+  // ---------- UI-Grundgerüst ----------
+  const $view = document.getElementById('view');
+  const $title = document.getElementById('view-title');
+  const ui = {
+    view: 'home',
+    month: { y: new Date().getFullYear(), m: new Date().getMonth() },
+    year: new Date().getFullYear(),
+    form: null, // aktuelles Formular (neu/bearbeiten)
+  };
+
+  function toast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => t.classList.remove('show'), 2200);
+  }
+
+  const TITLES = { home: 'Übersicht', add: 'Erfassen', month: 'Monat', year: 'Jahr', settings: 'Mehr' };
+  function go(view) {
+    ui.view = view;
+    if (view === 'add' && !ui.form) ui.form = newForm();
+    document.querySelectorAll('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+    render();
+    window.scrollTo(0, 0);
+  }
+  document.querySelectorAll('.tabbar button').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.view === 'add') ui.form = newForm();
+    go(b.dataset.view);
+  }));
+
+  function render() {
+    $title.textContent = ui.form && ui.form.id && ui.view === 'add' ? 'Eintrag bearbeiten' : TITLES[ui.view];
+    const r = { home: renderHome, add: renderForm, month: renderMonth, year: renderYear, settings: renderSettings }[ui.view];
+    $view.innerHTML = r();
+    bind[ui.view] && bind[ui.view]();
+  }
+
+  function entryLi(e, showDate = true) {
+    const c = cat(e.cat);
+    const v = signed(e);
+    const time = e.start && e.end ? ` · ${fmtTime(e.start)}–${fmtTime(e.end)}` : '';
+    const unit = e.days ? ` · ${String(e.days).replace('.', ',')} ${e.days == 1 ? 'Tag' : 'Tage'}` : '';
+    return `<li class="tap" data-edit="${e.id}">
+      <span class="dot" style="background:${esc(c.color)}"></span>
+      <div class="grow">
+        <div class="t">${esc(c.name)}</div>
+        <div class="s">${showDate ? fmtDate(e.date) : ''}${time}${unit}${e.note ? ' · ' + esc(e.note) : ''}</div>
+      </div>
+      <span class="num ${cls(v)}">${fmtH(v, true)}</span>
+    </li>`;
+  }
+  function bindEditLinks() {
+    $view.querySelectorAll('[data-edit]').forEach(li => li.addEventListener('click', () => {
+      const e = state.entries.find(x => x.id === li.dataset.edit);
+      if (e) { ui.form = formFromEntry(e); go('add'); }
+    }));
+  }
+
+  // ---------- Übersicht ----------
+  function renderHome() {
+    const now = new Date();
+    const y = now.getFullYear(), m = now.getMonth();
+    const total = totalBalance();
+    const ys = sums(state.entries.filter(e => inYear(e, y)));
+    const ms = sums(state.entries.filter(e => inMonth(e, y, m)));
+    const maxPM = Math.max(ys.plus + ys.minus, 1);
+    const recent = sortedEntries(state.entries).slice(0, 6);
+    const backupWarn = backupWarning();
+
+    return `
+      ${backupWarn}
+      <section class="card">
+        <h2>Saldo gesamt</h2>
+        <div class="saldo-big ${cls(total)}">${fmtH(total, true)} h</div>
+        <div class="muted small">${total >= 0 ? 'Guthaben' : 'Rückstand'} ≈ ${fmtDays(Math.abs(total))} Tage à ${String(state.settings.hoursPerDay).replace('.', ',')} h
+          · ${total > 0 ? 'Du kannst noch abbauen.' : total < 0 ? 'Sanität ist im Minus – einzahlen.' : 'Ausgeglichen.'}</div>
+        <div class="balance">
+          <div class="muted small" style="margin-bottom:4px">${y}: eingezahlt vs. abgebaut</div>
+          <div class="balance-bar"><div class="p" style="width:${ys.plus / maxPM * 100}%"></div><div class="m" style="width:${ys.minus / maxPM * 100}%"></div></div>
+          <div class="legend"><span class="pos num">Sanität ${fmtH(ys.plus)}</span><span class="neg num">Ausgleich ${fmtH(ys.minus)}</span></div>
+        </div>
+      </section>
+
+      <section class="card" id="timer-card">${renderTimerCard()}</section>
+
+      <section class="card">
+        <h2>${MONTHS[m]} ${y}</h2>
+        <div class="stats3">
+          <div class="stat"><div class="l">Sanität</div><div class="v pos">${fmtH(ms.plus)}</div></div>
+          <div class="stat"><div class="l">Ausgleich</div><div class="v neg">${fmtH(ms.minus)}</div></div>
+          <div class="stat"><div class="l">Saldo</div><div class="v ${cls(ms.saldo)}">${fmtH(ms.saldo, true)}</div></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row between"><h2 style="margin:0">Letzte Einträge</h2>
+          <button class="btn small secondary" id="new-entry">＋ Neu</button></div>
+        ${recent.length ? `<ul class="list" style="margin-top:6px">${recent.map(e => entryLi(e)).join('')}</ul>`
+          : `<div class="empty">Noch keine Einträge.<br>Starte den Timer oder erfasse Stunden/Tage.</div>`}
+      </section>`;
+  }
+
+  function renderTimerCard() {
+    const t = state.timer;
+    if (t) {
+      const c = cat(t.cat);
+      return `<h2>Timer läuft</h2>
+        <div class="timer-run">
+          <span class="pulse"></span>
+          <div class="grow">
+            <div class="timer-clock" id="timer-clock">${elapsedStr(t.start)}</div>
+            <div class="small muted"><span class="dot" style="background:${esc(c.color)}"></span> ${esc(c.name)} · seit ${fmtTime(t.start)}${new Date(t.start).toDateString() !== new Date().toDateString() ? ' (' + fmtDate(toISO(new Date(t.start)), false) + ')' : ''}</div>
+          </div>
+        </div>
+        <div class="grid2" style="margin-top:12px">
+          <button class="btn secondary" id="timer-cancel">Verwerfen</button>
+          <button class="btn stop" id="timer-stop">■ Stopp</button>
+        </div>`;
+    }
+    const chip = (c) => `<button class="chip" data-start="${c.id}"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</button>`;
+    return `<h2>Timer starten</h2>
+      <div class="small muted" style="margin-bottom:6px">Sanität (einzahlen)</div>
+      <div class="chips">${activeCats('plus').map(chip).join('')}</div>
+      <div class="small muted" style="margin:10px 0 6px">Ausgleich (abbauen)</div>
+      <div class="chips">${activeCats('minus').map(chip).join('')}</div>`;
+  }
+  function elapsedStr(start) {
+    const s = Math.max(0, Math.floor((Date.now() - start) / 1000));
+    return `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+  }
+  setInterval(() => {
+    const el = document.getElementById('timer-clock');
+    if (el && state.timer) el.textContent = elapsedStr(state.timer.start);
+  }, 1000);
+
+  const bind = {};
+  bind.home = () => {
+    bindEditLinks();
+    const n = document.getElementById('new-entry');
+    n && n.addEventListener('click', () => { ui.form = newForm(); go('add'); });
+    bindBackupWarning();
+    bindTimer();
+  };
+  function bindTimer() {
+    $view.querySelectorAll('[data-start]').forEach(b => b.addEventListener('click', () => {
+      state.timer = { cat: b.dataset.start, start: Date.now() };
+      save(); render(); toast('Timer gestartet');
+    }));
+    const stop = document.getElementById('timer-stop');
+    stop && stop.addEventListener('click', () => {
+      const t = state.timer;
+      const end = Date.now();
+      const min = Math.max(1, Math.round((end - t.start) / 60000));
+      ui.form = { ...newForm(), cat: t.cat, date: toISO(new Date(t.start)), mode: 'range',
+        from: fmtTime(t.start), to: fmtTime(end), hours: minToInput(min), fromTimer: true, start: t.start, end, timerMin: min };
+      state.timer = null; save();
+      toast('Timer gestoppt – bitte prüfen und speichern');
+      go('add');
+    });
+    const cancel = document.getElementById('timer-cancel');
+    cancel && cancel.addEventListener('click', () => {
+      if (confirm('Laufenden Timer verwerfen?')) { state.timer = null; save(); render(); }
+    });
+  }
+
+  // ---------- Erfassen / Bearbeiten ----------
+  function newForm() {
+    const last = sortedEntries(state.entries)[0];
+    return { id: null, date: todayISO(), cat: (last && !cat(last.cat).archived ? last.cat : (activeCats()[0] || {}).id),
+      mode: 'hours', hours: '', days: '1', from: '', to: '', note: '' };
+  }
+  function formFromEntry(e) {
+    const f = { id: e.id, date: e.date, cat: e.cat, note: e.note || '', hours: minToInput(e.min), days: e.days ? String(e.days) : '1', from: '', to: '' };
+    if (e.days) f.mode = 'days';
+    else if (e.start && e.end) { f.mode = 'range'; f.from = fmtTime(e.start); f.to = fmtTime(e.end); }
+    else f.mode = 'hours';
+    return f;
+  }
+  function rangeMinutes(from, to) {
+    const p = (s) => { const m = /^(\d{1,2}):(\d{2})$/.exec(s || ''); return m ? +m[1] * 60 + +m[2] : NaN; };
+    const a = p(from), b = p(to);
+    if (isNaN(a) || isNaN(b)) return NaN;
+    let d = b - a; if (d < 0) d += 24 * 60; // über Mitternacht
+    return d === 0 ? NaN : d;
+  }
+
+  function renderForm() {
+    const f = ui.form;
+    const opts = (side) => state.categories.filter(c => c.side === side && (!c.archived || c.id === f.cat))
+      .map(c => `<option value="${c.id}" ${c.id === f.cat ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+    const seg = (k, l) => `<button type="button" data-mode="${k}" class="${f.mode === k ? 'on' : ''}">${l}</button>`;
+    const side = cat(f.cat).side;
+    return `
+      <form class="card" id="entry-form" autocomplete="off">
+        ${f.fromTimer ? '<div class="warn">Zeit vom Timer übernommen. Bei Bedarf anpassen und speichern.</div>' : ''}
+        <label class="f"><span>Konto / Kategorie</span>
+          <select name="cat">
+            <optgroup label="Sanität – einzahlen">${opts('plus')}</optgroup>
+            <optgroup label="Ausgleich – abbauen">${opts('minus')}</optgroup>
+          </select>
+        </label>
+        <div class="hint">Wird ${side === 'plus' ? '<b class="pos">dem Saldo gutgeschrieben</b>' : '<b class="neg">vom Saldo abgezogen</b>'}.</div>
+        <label class="f"><span>Datum</span><input type="date" name="date" value="${esc(f.date)}" required></label>
+        <div class="seg">${seg('hours', 'Stunden')}${seg('range', 'Von – Bis')}${seg('days', 'Tage')}</div>
+        ${f.mode === 'hours' ? `
+          <label class="f"><span>Dauer (z.B. 2:30 oder 2,5)</span>
+            <input name="hours" inputmode="decimal" placeholder="h:mm" value="${esc(f.hours)}"></label>` : ''}
+        ${f.mode === 'range' ? `
+          <div class="grid2">
+            <label class="f"><span>Von</span><input type="time" name="from" value="${esc(f.from)}"></label>
+            <label class="f"><span>Bis</span><input type="time" name="to" value="${esc(f.to)}"></label>
+          </div>` : ''}
+        ${f.mode === 'days' ? `
+          <label class="f"><span>Anzahl Tage (z.B. 1 oder 0,5)</span>
+            <input name="days" inputmode="decimal" value="${esc(f.days)}"></label>` : ''}
+        <div class="hint" id="calc"></div>
+        <label class="f"><span>Notiz (optional)</span><textarea name="note" placeholder="z.B. Sitzung, Einsatz, Projekt …">${esc(f.note)}</textarea></label>
+        <button class="btn block" type="submit">${f.id ? 'Änderungen speichern' : 'Speichern'}</button>
+        ${f.id ? `<div class="grid2" style="margin-top:10px">
+            <button type="button" class="btn secondary" id="dup">Duplizieren</button>
+            <button type="button" class="btn danger" id="del">Löschen</button></div>` : ''}
+      </form>`;
+  }
+  function readForm() {
+    const fm = document.getElementById('entry-form');
+    const fd = new FormData(fm);
+    const f = ui.form;
+    for (const k of ['cat', 'date', 'hours', 'from', 'to', 'days', 'note']) if (fd.has(k)) f[k] = fd.get(k);
+    return f;
+  }
+  function formMinutes(f) {
+    if (f.mode === 'hours') return parseHours(f.hours);
+    if (f.mode === 'range') {
+      // Timer: exakte Minuten verwenden, solange Von/Bis nicht verändert wurden
+      if (f.fromTimer && f.from === fmtTime(f.start) && f.to === fmtTime(f.end)) return f.timerMin;
+      return rangeMinutes(f.from, f.to);
+    }
+    const d = parseNum(f.days);
+    return isNaN(d) ? NaN : Math.round(d * state.settings.hoursPerDay * 60);
+  }
+  bind.add = () => {
+    const fm = document.getElementById('entry-form');
+    const calc = document.getElementById('calc');
+    const update = () => {
+      const f = readForm();
+      const min = formMinutes(f);
+      calc.textContent = isNaN(min) || min <= 0 ? '' : `= ${fmtH(min)} h${f.mode !== 'days' ? ` (≈ ${fmtDays(min)} Tage)` : ''}`;
+    };
+    fm.addEventListener('input', update);
+    fm.querySelector('[name=cat]').addEventListener('change', () => { readForm(); render(); });
+    update();
+    fm.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => {
+      const f = readForm();
+      const min = formMinutes(f);
+      if (!isNaN(min) && min > 0 && b.dataset.mode === 'hours') f.hours = minToInput(min);
+      f.mode = b.dataset.mode; render();
+    }));
+    fm.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const f = readForm();
+      const min = formMinutes(f);
+      if (!f.date) return toast('Bitte Datum wählen');
+      if (isNaN(min) || min <= 0) return toast('Bitte eine gültige Dauer eingeben');
+      const existing = f.id && state.entries.find(e => e.id === f.id);
+      const e = existing || { id: uid(), created: Date.now() };
+      e.date = f.date; e.cat = f.cat; e.min = min; e.note = (f.note || '').trim();
+      e.days = f.mode === 'days' ? parseNum(f.days) : undefined;
+      if (f.mode === 'range') {
+        const [y, mo, d] = f.date.split('-').map(Number);
+        const [fh, fmn] = f.from.split(':').map(Number);
+        e.start = f.fromTimer && f.from === fmtTime(f.start) ? f.start : new Date(y, mo - 1, d, fh, fmn).getTime();
+        e.end = e.start + min * 60000;
+      } else { delete e.start; delete e.end; }
+      if (e.days === undefined) delete e.days;
+      if (!existing) state.entries.push(e);
+      save();
+      toast(existing ? 'Gespeichert' : `Erfasst: ${cat(e.cat).name} ${fmtH(signed(e), true)} h`);
+      const [ey, em] = e.date.split('-').map(Number);
+      ui.month = { y: ey, m: em - 1 };
+      ui.form = null;
+      go(existing ? 'month' : 'home');
+    });
+    const del = document.getElementById('del');
+    del && del.addEventListener('click', () => {
+      if (!confirm('Eintrag wirklich löschen?')) return;
+      state.entries = state.entries.filter(e => e.id !== ui.form.id);
+      save(); ui.form = null; toast('Gelöscht'); go('month');
+    });
+    const dup = document.getElementById('dup');
+    dup && dup.addEventListener('click', () => {
+      const f = readForm();
+      ui.form = { ...f, id: null, date: todayISO() };
+      render(); toast('Kopie – Datum prüfen und speichern');
+    });
+  };
+
+  // ---------- Monat ----------
+  function monthData(y, m) {
+    const list = state.entries.filter(e => inMonth(e, y, m));
+    const first = `${y}-${pad(m + 1)}-01`;
+    const before = balanceBefore(first);
+    const s = sums(list);
+    return { list, s, before, after: before + s.saldo };
+  }
+  function catTable(s, totals = true) {
+    const rows = state.categories.filter(c => s.byCat[c.id]).map(c =>
+      `<tr><td><span class="dot" style="background:${esc(c.color)}"></span> ${esc(c.name)}</td>
+        <td><span class="sidetag ${c.side}">${c.side === 'plus' ? '+' : '−'}</span></td>
+        <td>${fmtH(s.byCat[c.id])}</td><td class="muted">${fmtDays(s.byCat[c.id])}</td></tr>`).join('');
+    if (!rows) return '<div class="empty">Keine Einträge</div>';
+    return `<table class="t"><thead><tr><th>Kategorie</th><th></th><th>Std.</th><th>Tage</th></tr></thead><tbody>${rows}</tbody>
+      ${totals ? `<tfoot><tr><td>Saldo</td><td></td><td class="${cls(s.saldo)}">${fmtH(s.saldo, true)}</td><td class="muted">${fmtDays(s.saldo)}</td></tr></tfoot>` : ''}</table>`;
+  }
+  function renderMonth() {
+    const { y, m } = ui.month;
+    const d = monthData(y, m);
+    const byDay = {};
+    for (const e of sortedEntries(d.list)) (byDay[e.date] = byDay[e.date] || []).push(e);
+    return `
+      <div class="nav-period">
+        <button class="iconbtn" id="prev">‹</button>
+        <div class="p">${MONTHS[m]} ${y}</div>
+        <button class="iconbtn" id="next">›</button>
+      </div>
+      <section class="card">
+        <div class="stats3">
+          <div class="stat"><div class="l">Sanität</div><div class="v pos">${fmtH(d.s.plus)}</div></div>
+          <div class="stat"><div class="l">Ausgleich</div><div class="v neg">${fmtH(d.s.minus)}</div></div>
+          <div class="stat"><div class="l">Saldo Monat</div><div class="v ${cls(d.s.saldo)}">${fmtH(d.s.saldo, true)}</div></div>
+        </div>
+        <div class="row between small" style="margin-top:10px">
+          <span class="muted">Übertrag Vormonat <b class="num ${cls(d.before)}">${fmtH(d.before, true)}</b></span>
+          <span class="muted">Stand Monatsende <b class="num ${cls(d.after)}">${fmtH(d.after, true)}</b></span>
+        </div>
+      </section>
+      <section class="card"><h2>Nach Kategorie</h2>${catTable(d.s)}</section>
+      <section class="card"><h2>Einträge</h2>
+        ${Object.keys(byDay).length ? Object.entries(byDay).map(([day, es]) =>
+          `<div class="dayhead">${fmtDate(day)}</div><ul class="list">${es.map(e => entryLi(e, false)).join('')}</ul>`).join('')
+          : '<div class="empty">Keine Einträge in diesem Monat</div>'}
+      </section>
+      <button class="btn block" id="pdf">PDF Monatsübersicht</button>`;
+  }
+  bind.month = () => {
+    bindEditLinks();
+    document.getElementById('prev').onclick = () => { let { y, m } = ui.month; m--; if (m < 0) { m = 11; y--; } ui.month = { y, m }; render(); };
+    document.getElementById('next').onclick = () => { let { y, m } = ui.month; m++; if (m > 11) { m = 0; y++; } ui.month = { y, m }; render(); };
+    document.getElementById('pdf').onclick = () => pdfMonth(ui.month.y, ui.month.m);
+  };
+
+  // ---------- Jahr ----------
+  function yearData(y) {
+    const before = balanceBefore(`${y}-01-01`);
+    let run = before;
+    const months = MONTHS.map((_, m) => {
+      const s = sums(state.entries.filter(e => inMonth(e, y, m)));
+      run += s.saldo;
+      return { m, ...s, cum: run };
+    });
+    const s = sums(state.entries.filter(e => inYear(e, y)));
+    return { before, months, s, after: before + s.saldo };
+  }
+  function renderYear() {
+    const y = ui.year;
+    const d = yearData(y);
+    const maxAbs = Math.max(1, ...d.months.map(x => Math.max(x.plus, x.minus)));
+    return `
+      <div class="nav-period">
+        <button class="iconbtn" id="prev">‹</button>
+        <div class="p">${y}</div>
+        <button class="iconbtn" id="next">›</button>
+      </div>
+      <section class="card">
+        <div class="stats3">
+          <div class="stat"><div class="l">Sanität</div><div class="v pos">${fmtH(d.s.plus)}</div></div>
+          <div class="stat"><div class="l">Ausgleich</div><div class="v neg">${fmtH(d.s.minus)}</div></div>
+          <div class="stat"><div class="l">Saldo Jahr</div><div class="v ${cls(d.s.saldo)}">${fmtH(d.s.saldo, true)}</div></div>
+        </div>
+        <div class="bars" aria-hidden="true">
+          ${d.months.map(x => `<div class="col"><div class="axis"></div>
+            <div class="up" style="height:${x.plus / maxAbs * 50}%"></div>
+            <div class="down" style="height:${x.minus / maxAbs * 50}%"></div></div>`).join('')}
+        </div>
+        <div class="bars-l">${MONTHS_SHORT.map(s => `<span>${s[0]}</span>`).join('')}</div>
+        <div class="row between small" style="margin-top:10px">
+          <span class="muted">Übertrag Vorjahr <b class="num ${cls(d.before)}">${fmtH(d.before, true)}</b></span>
+          <span class="muted">Stand Jahresende <b class="num ${cls(d.after)}">${fmtH(d.after, true)}</b></span>
+        </div>
+      </section>
+      <section class="card"><h2>Monate</h2>
+        <table class="t"><thead><tr><th>Monat</th><th>Sanität</th><th>Ausgl.</th><th>Saldo</th><th>Stand</th></tr></thead>
+        <tbody>${d.months.map(x => `<tr class="tap" data-month="${x.m}"><td>${MONTHS_SHORT[x.m]}</td>
+          <td class="pos">${x.plus ? fmtH(x.plus) : '–'}</td><td class="neg">${x.minus ? fmtH(x.minus) : '–'}</td>
+          <td class="${cls(x.saldo)}">${x.plus || x.minus ? fmtH(x.saldo, true) : '–'}</td>
+          <td class="muted">${fmtH(x.cum, true)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><td>Total</td><td class="pos">${fmtH(d.s.plus)}</td><td class="neg">${fmtH(d.s.minus)}</td>
+          <td class="${cls(d.s.saldo)}">${fmtH(d.s.saldo, true)}</td><td class="${cls(d.after)}">${fmtH(d.after, true)}</td></tr></tfoot></table>
+      </section>
+      <section class="card"><h2>Nach Kategorie</h2>${catTable(d.s)}</section>
+      <button class="btn block" id="pdf">PDF Jahresübersicht</button>`;
+  }
+  bind.year = () => {
+    document.getElementById('prev').onclick = () => { ui.year--; render(); };
+    document.getElementById('next').onclick = () => { ui.year++; render(); };
+    document.getElementById('pdf').onclick = () => pdfYear(ui.year);
+    $view.querySelectorAll('[data-month]').forEach(tr => tr.addEventListener('click', () => {
+      ui.month = { y: ui.year, m: +tr.dataset.month }; go('month');
+    }));
+  };
+
+  // ---------- Einstellungen ----------
+  function backupWarning() {
+    if (!state.entries.length) return '';
+    const lb = state.settings.lastBackup;
+    const days = lb ? Math.floor((Date.now() - lb) / 86400000) : null;
+    if (days !== null && days < 30) return '';
+    return `<div class="warn">${lb ? `Letzte Datensicherung vor ${days} Tagen.` : 'Noch keine Datensicherung gemacht.'}
+      Die Daten liegen nur auf diesem iPhone. <a href="#" id="go-backup">Jetzt sichern</a></div>`;
+  }
+  function bindBackupWarning() {
+    const a = document.getElementById('go-backup');
+    a && a.addEventListener('click', (e) => { e.preventDefault(); exportBackup(); });
+  }
+  function renderSettings() {
+    const st = state.settings;
+    const catRow = (c) => `<li>
+      <input type="color" value="${esc(c.color)}" data-color="${c.id}" style="width:44px;flex:none">
+      <input value="${esc(c.name)}" data-name="${c.id}" class="grow" ${c.archived ? 'style="opacity:.5"' : ''}>
+      <button class="iconbtn" data-arch="${c.id}" title="${c.archived ? 'Reaktivieren' : 'Ausblenden'}">${c.archived ? '↺' : '✕'}</button>
+    </li>`;
+    const lb = st.lastBackup ? new Date(st.lastBackup).toLocaleString('de-CH') : 'noch nie';
+    return `
+      <section class="card"><h2>Grundeinstellungen</h2>
+        <label class="f"><span>Stunden pro Tag (für Tage-Erfassung)</span>
+          <input id="hpd" inputmode="decimal" value="${String(st.hoursPerDay).replace('.', ',')}"></label>
+        <label class="f"><span>Anfangssaldo / Übertrag (h:mm, negativ mit «-»)</span>
+          <input id="startbal" inputmode="text" value="${fmtH(st.startBalanceMin).replace('−', '-')}"></label>
+        <button class="btn small" id="save-settings">Übernehmen</button>
+      </section>
+
+      <section class="card"><h2>Sanität – einzahlen</h2>
+        <ul class="list">${state.categories.filter(c => c.side === 'plus').map(catRow).join('')}</ul>
+      </section>
+      <section class="card"><h2>Ausgleich – abbauen</h2>
+        <ul class="list">${state.categories.filter(c => c.side === 'minus').map(catRow).join('')}</ul>
+      </section>
+      <section class="card"><h2>Neue Kategorie</h2>
+        <label class="f"><span>Name</span><input id="nc-name" placeholder="z.B. Projekt X"></label>
+        <div class="grid2">
+          <label class="f"><span>Konto</span><select id="nc-side"><option value="minus">Ausgleich (abbauen)</option><option value="plus">Sanität (einzahlen)</option></select></label>
+          <label class="f"><span>Farbe</span><input type="color" id="nc-color" value="#2563eb"></label>
+        </div>
+        <button class="btn small" id="nc-add">Hinzufügen</button>
+      </section>
+
+      <section class="card"><h2>Datensicherung</h2>
+        <p class="small muted" style="margin-top:0">Alle Daten liegen nur lokal auf diesem Gerät. Sichere regelmässig eine Kopie
+          (z.B. in «Dateien» → iCloud Drive oder Synology). Letzte Sicherung: <b>${lb}</b></p>
+        <div class="grid2">
+          <button class="btn" id="exp">Sichern (Export)</button>
+          <button class="btn secondary" id="imp">Wiederherstellen</button>
+        </div>
+        <input type="file" id="imp-file" accept="application/json,.json" hidden>
+        <button class="btn small secondary block" id="csv" style="margin-top:10px">Alle Einträge als CSV (Excel)</button>
+      </section>
+
+      <section class="card small muted">
+        Zeitkonten v${APP_VERSION} · ${state.entries.length} Einträge<br>
+        Saldo = Sanität (eingezahlt) − Ausgleich (abgebaut). Ziel: ausgeglichen.
+        <div style="margin-top:12px"><button class="btn small danger" id="reset">Alle Daten löschen</button></div>
+      </section>`;
+  }
+  bind.settings = () => {
+    document.getElementById('save-settings').onclick = () => {
+      const hpd = parseNum(document.getElementById('hpd').value);
+      const sbRaw = document.getElementById('startbal').value.trim().replace('−', '-');
+      const neg = sbRaw.startsWith('-');
+      const sb = sbRaw.replace(/^[-+±]/, '') === '' ? 0 : parseHours(sbRaw.replace(/^[-+±]/, ''));
+      if (isNaN(hpd) || hpd <= 0 || hpd > 24) return toast('Stunden pro Tag ungültig');
+      if (isNaN(sb)) return toast('Anfangssaldo ungültig');
+      state.settings.hoursPerDay = hpd;
+      state.settings.startBalanceMin = neg ? -sb : sb;
+      save(); render(); toast('Gespeichert');
+    };
+    $view.querySelectorAll('[data-name]').forEach(inp => inp.addEventListener('change', () => {
+      const c = cat(inp.dataset.name); const v = inp.value.trim();
+      if (v) { c.name = v; save(); toast('Umbenannt'); } else inp.value = c.name;
+    }));
+    $view.querySelectorAll('[data-color]').forEach(inp => inp.addEventListener('change', () => {
+      cat(inp.dataset.color).color = inp.value; save();
+    }));
+    $view.querySelectorAll('[data-arch]').forEach(b => b.addEventListener('click', () => {
+      const c = cat(b.dataset.arch);
+      const used = state.entries.some(e => e.cat === c.id);
+      if (!c.archived && !used) {
+        if (!confirm(`Kategorie «${c.name}» löschen?`)) return;
+        state.categories = state.categories.filter(x => x.id !== c.id);
+        toast('Gelöscht');
+      } else {
+        c.archived = !c.archived;
+        toast(c.archived ? 'Ausgeblendet (Einträge bleiben erhalten)' : 'Reaktiviert');
+      }
+      if (state.timer && state.timer.cat === c.id && !state.categories.includes(c)) state.timer = null;
+      save(); render();
+    }));
+    document.getElementById('nc-add').onclick = () => {
+      const name = document.getElementById('nc-name').value.trim();
+      if (!name) return toast('Bitte Namen eingeben');
+      state.categories.push({ id: uid(), name, side: document.getElementById('nc-side').value,
+        color: document.getElementById('nc-color').value, archived: false });
+      save(); render(); toast('Kategorie hinzugefügt');
+    };
+    document.getElementById('exp').onclick = exportBackup;
+    document.getElementById('csv').onclick = exportCSV;
+    const file = document.getElementById('imp-file');
+    document.getElementById('imp').onclick = () => file.click();
+    file.onchange = async () => {
+      const f = file.files[0]; if (!f) return;
+      try {
+        const data = JSON.parse(await f.text());
+        if (!data || !Array.isArray(data.entries) || !Array.isArray(data.categories)) throw new Error('Format');
+        if (!confirm(`Sicherung mit ${data.entries.length} Einträgen laden? Die aktuellen Daten werden ersetzt.`)) return;
+        localStorage.setItem(STORE_KEY, JSON.stringify(data));
+        state = load(); save(); render(); toast('Wiederhergestellt');
+      } catch (e) { toast('Datei ist keine gültige Sicherung'); }
+      file.value = '';
+    };
+    document.getElementById('reset').onclick = () => {
+      if (!confirm('Wirklich ALLE Einträge und Einstellungen löschen? Das kann nicht rückgängig gemacht werden.')) return;
+      if (!confirm('Ganz sicher? Vorher eine Sicherung machen!')) return;
+      state = defaultState(); save(); render(); toast('Alle Daten gelöscht');
+    };
+  };
+
+  // ---------- Dateien teilen / speichern ----------
+  async function deliverFile(blob, filename, title) {
+    const file = new File([blob], filename, { type: blob.type });
+    // iOS: Teilen-Menü → «In Dateien sichern», Mail, AirDrop …
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title }); return true; }
+      catch (e) { if (e && e.name === 'AbortError') return false; }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    return true;
+  }
+  async function exportBackup() {
+    const data = { ...state, exportedAt: new Date().toISOString(), app: 'zeitkonten', appVersion: APP_VERSION };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const ok = await deliverFile(blob, `zeitkonten-sicherung-${todayISO()}.json`, 'Zeitkonten Sicherung');
+    if (ok) { state.settings.lastBackup = Date.now(); save(); render(); toast('Sicherung erstellt'); }
+  }
+  function exportCSV() {
+    const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
+    const rows = [['Datum', 'Kategorie', 'Konto', 'Stunden', 'Minuten', 'Tage', 'Von', 'Bis', 'Notiz'].join(';')];
+    for (const e of sortedEntries(state.entries).reverse()) {
+      const c = cat(e.cat);
+      rows.push([fmtDate(e.date, false), q(c.name), c.side === 'plus' ? 'Sanität' : 'Ausgleich',
+        (signed(e) / 60).toFixed(2).replace('.', ','), signed(e), e.days ? String(e.days).replace('.', ',') : '',
+        e.start ? fmtTime(e.start) : '', e.end ? fmtTime(e.end) : '', q(e.note)].join(';'));
+    }
+    const blob = new Blob(['﻿' + rows.join('\r\n')], { type: 'text/csv' });
+    deliverFile(blob, `zeitkonten-${todayISO()}.csv`, 'Zeitkonten CSV');
+  }
+
+  // ---------- PDF ----------
+  const hexToRgb = (h) => { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+  const pdfH = (min, sign) => fmtH(min, sign).replace('−', '-').replace('±', '');
+  function newDoc(title, subtitle) {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(18);
+    doc.text(title, 15, 20);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(100);
+    doc.text(subtitle, 15, 27);
+    doc.setTextColor(0);
+    return doc;
+  }
+  function autoTable(doc, opts) {
+    const base = { theme: 'grid', styles: { fontSize: 9, cellPadding: 1.8 }, headStyles: { fillColor: [15, 23, 42] },
+      footStyles: { fillColor: [226, 232, 240], textColor: 20, fontStyle: 'bold' }, margin: { left: 15, right: 15 } };
+    const o = { ...base, ...opts };
+    const inner = opts.didParseCell;
+    o.didParseCell = (c) => {
+      const cs = (opts.columnStyles || {})[c.column.index];
+      if (cs && cs.halign && c.section !== 'body') c.cell.styles.halign = cs.halign;
+      if (inner) inner(c);
+    };
+    if (typeof doc.autoTable === 'function') doc.autoTable(o);
+    else window.jspdf_autotable.autoTable(doc, o);
+    return doc.lastAutoTable.finalY;
+  }
+  function pdfFooter(doc) {
+    const n = doc.getNumberOfPages();
+    for (let i = 1; i <= n; i++) {
+      doc.setPage(i); doc.setFontSize(8); doc.setTextColor(140);
+      doc.text(`Erstellt am ${new Date().toLocaleString('de-CH')} · Zeitkonten`, 15, 288);
+      doc.text(`Seite ${i}/${n}`, 195, 288, { align: 'right' });
+    }
+  }
+  function summaryBlock(doc, y, items) {
+    const w = 180 / items.length;
+    items.forEach(([label, val, color], i) => {
+      const x = 15 + i * w;
+      doc.setDrawColor(226, 232, 240); doc.roundedRect(x, y, w - 3, 16, 2, 2);
+      doc.setFontSize(8); doc.setTextColor(100); doc.text(label, x + 3, y + 5.5);
+      doc.setFontSize(13); doc.setFont('helvetica', 'bold'); doc.setTextColor(...color); doc.text(val, x + 3, y + 12.5);
+      doc.setFont('helvetica', 'normal'); doc.setTextColor(0);
+    });
+    return y + 22;
+  }
+  const C_PLUS = [15, 118, 110], C_MINUS = [180, 83, 9], C_TXT = [15, 23, 42];
+  const colorFor = (min) => (min > 0 ? C_PLUS : min < 0 ? C_MINUS : C_TXT);
+  function catRows(s) {
+    return state.categories.filter(c => s.byCat[c.id]).map(c => [c.name, c.side === 'plus' ? 'Sanität (+)' : 'Ausgleich (−)'.replace('−', '-'),
+      pdfH(s.byCat[c.id]), fmtDays(s.byCat[c.id])]);
+  }
+  function catTableStyles() {
+    return { columnStyles: { 2: { halign: 'right' }, 3: { halign: 'right' } },
+      didDrawCell: (d) => {
+        if (d.section === 'body' && d.column.index === 0) {
+          const c = state.categories.find(x => x.name === d.cell.raw);
+          if (c) { d.doc.setFillColor(...hexToRgb(c.color)); d.doc.rect(d.cell.x, d.cell.y, 1.2, d.cell.height, 'F'); }
+        }
+      } };
+  }
+
+  async function pdfMonth(y, m) {
+    if (!window.jspdf) return toast('PDF-Modul nicht geladen');
+    const d = monthData(y, m);
+    const doc = newDoc(`Zeitkonten – ${MONTHS[m]} ${y}`, `Monatsübersicht · Saldo = Sanität (eingezahlt) - Ausgleich (abgebaut) · 1 Tag = ${String(state.settings.hoursPerDay).replace('.', ',')} h`);
+    let yy = summaryBlock(doc, 33, [
+      ['Übertrag Vormonat', pdfH(d.before, true) + ' h', colorFor(d.before)],
+      ['Sanität', pdfH(d.s.plus) + ' h', C_PLUS],
+      ['Ausgleich', pdfH(d.s.minus) + ' h', C_MINUS],
+      ['Saldo Monat', pdfH(d.s.saldo, true) + ' h', colorFor(d.s.saldo)],
+      ['Stand Monatsende', pdfH(d.after, true) + ' h', colorFor(d.after)],
+    ]);
+    doc.setFontSize(11); doc.setFont('helvetica', 'bold'); doc.text('Nach Kategorie', 15, yy + 2); doc.setFont('helvetica', 'normal');
+    yy = autoTable(doc, { startY: yy + 5, head: [['Kategorie', 'Konto', 'Stunden', 'Tage']], body: catRows(d.s),
+      foot: [['Saldo', '', pdfH(d.s.saldo, true), fmtDays(d.s.saldo)]], ...catTableStyles() });
+    const list = [...d.list].sort((a, b) => a.date.localeCompare(b.date) || (a.start || 0) - (b.start || 0));
+    doc.setFontSize(11); doc.setFont('helvetica', 'bold'); doc.text('Einträge', 15, yy + 10); doc.setFont('helvetica', 'normal');
+    autoTable(doc, { startY: yy + 13,
+      head: [['Datum', 'Kategorie', 'Zeit', 'Notiz', '+/- Std.']],
+      body: list.length ? list.map(e => [fmtDate(e.date), cat(e.cat).name,
+        e.start && e.end ? `${fmtTime(e.start)}-${fmtTime(e.end)}` : e.days ? `${String(e.days).replace('.', ',')} Tg.` : '',
+        e.note || '', pdfH(signed(e), true)]) : [['', 'Keine Einträge', '', '', '']],
+      columnStyles: { 0: { cellWidth: 26 }, 2: { cellWidth: 22 }, 4: { halign: 'right', cellWidth: 20 } },
+      didParseCell: (c) => { if (c.section === 'body' && c.column.index === 4 && c.cell.raw) c.cell.styles.textColor = String(c.cell.raw).startsWith('-') ? C_MINUS : C_PLUS; },
+    });
+    pdfFooter(doc);
+    await deliverFile(doc.output('blob'), `Zeitkonten_${y}-${pad(m + 1)}.pdf`, `Zeitkonten ${MONTHS[m]} ${y}`);
+  }
+
+  async function pdfYear(y) {
+    if (!window.jspdf) return toast('PDF-Modul nicht geladen');
+    const d = yearData(y);
+    const doc = newDoc(`Zeitkonten – Jahr ${y}`, `Jahresübersicht · Saldo = Sanität (eingezahlt) - Ausgleich (abgebaut) · 1 Tag = ${String(state.settings.hoursPerDay).replace('.', ',')} h`);
+    let yy = summaryBlock(doc, 33, [
+      ['Übertrag Vorjahr', pdfH(d.before, true) + ' h', colorFor(d.before)],
+      ['Sanität', pdfH(d.s.plus) + ' h', C_PLUS],
+      ['Ausgleich', pdfH(d.s.minus) + ' h', C_MINUS],
+      ['Saldo Jahr', pdfH(d.s.saldo, true) + ' h', colorFor(d.s.saldo)],
+      ['Stand Jahresende', pdfH(d.after, true) + ' h', colorFor(d.after)],
+    ]);
+    doc.setFontSize(11); doc.setFont('helvetica', 'bold'); doc.text('Monate', 15, yy + 2); doc.setFont('helvetica', 'normal');
+    yy = autoTable(doc, { startY: yy + 5,
+      head: [['Monat', 'Sanität', 'Ausgleich', 'Saldo Monat', 'Stand kumuliert']],
+      body: d.months.map(x => [MONTHS[x.m], x.plus ? pdfH(x.plus) : '-', x.minus ? pdfH(x.minus) : '-',
+        x.plus || x.minus ? pdfH(x.saldo, true) : '-', pdfH(x.cum, true)]),
+      foot: [['Total', pdfH(d.s.plus), pdfH(d.s.minus), pdfH(d.s.saldo, true), pdfH(d.after, true)]],
+      columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right' }, 3: { halign: 'right' }, 4: { halign: 'right' } },
+      didParseCell: (c) => { if (c.section === 'body' && c.column.index === 3 && c.cell.raw !== '-') c.cell.styles.textColor = String(c.cell.raw).startsWith('-') ? C_MINUS : C_PLUS; },
+    });
+    // Monats-Kategorien-Matrix
+    const used = state.categories.filter(c => d.s.byCat[c.id]);
+    doc.setFontSize(11); doc.setFont('helvetica', 'bold'); doc.text('Nach Kategorie', 15, yy + 10); doc.setFont('helvetica', 'normal');
+    yy = autoTable(doc, { startY: yy + 13, head: [['Kategorie', 'Konto', 'Stunden', 'Tage']], body: catRows(d.s),
+      foot: [['Saldo', '', pdfH(d.s.saldo, true), fmtDays(d.s.saldo)]], ...catTableStyles() });
+    if (used.length) {
+      doc.addPage();
+      doc.setFontSize(11); doc.setFont('helvetica', 'bold'); doc.text(`Kategorien pro Monat ${y} (Stunden)`, 15, 20); doc.setFont('helvetica', 'normal');
+      autoTable(doc, { startY: 24, styles: { fontSize: 8, cellPadding: 1.5 },
+        head: [['Monat', ...used.map(c => (c.side === 'plus' ? '+ ' : '- ') + c.name)]],
+        body: d.months.map(x => [MONTHS_SHORT[x.m], ...used.map(c => x.byCat[c.id] ? pdfH(x.byCat[c.id]) : '')]),
+        foot: [['Total', ...used.map(c => pdfH(d.s.byCat[c.id]))]],
+        columnStyles: Object.fromEntries(used.map((_, i) => [i + 1, { halign: 'right' }])),
+      });
+    }
+    pdfFooter(doc);
+    await deliverFile(doc.output('blob'), `Zeitkonten_${y}.pdf`, `Zeitkonten ${y}`);
+  }
+
+  // ---------- Start ----------
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { state = load(); if (ui.view !== 'add') render(); } });
+  window.__zeitkonten = { get state() { return state; }, parseHours, fmtH };
+  render();
+})();
