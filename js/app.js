@@ -6,7 +6,7 @@
   'use strict';
 
   const STORE_KEY = 'zeitkonten.v1';
-  const APP_VERSION = '1.1.0';
+  const APP_VERSION = '1.2.0';
   const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
   const MONTHS_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
   const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -202,6 +202,7 @@
     const backupWarn = backupWarning();
 
     return `
+      ${periodCard()}
       ${backupWarn}
       <section class="card">
         <h2>Saldo gesamt</h2>
@@ -304,6 +305,7 @@
     const n = document.getElementById('new-entry');
     n && n.addEventListener('click', () => { ui.form = newForm(); go('add'); });
     bindBackupWarning();
+    bindPeriodCard();
     bindTimer();
     $view.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => closeFree(b.dataset.close)));
   };
@@ -596,8 +598,49 @@
   };
 
   // ---------- Einstellungen ----------
+  // ---------- Abschluss-Sicherung Monat/Jahr ----------
+  // Eine Web-App kann auf dem iPhone nicht im Hintergrund speichern. Darum wird beim ersten Öffnen
+  // nach einem Monats-/Jahreswechsel die fertige Sicherung angeboten (ein Tipp öffnet das Teilen-Menü).
+  const ym = (y, m) => `${y}-${pad(m + 1)}`;
+  function prevMonth() { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return { y: d.getFullYear(), m: d.getMonth() }; }
+  // Beim ersten Start mit dieser Version: bisherige Monate gelten als erledigt
+  if (!state.settings.periodDone) { const p = prevMonth(); state.settings.periodDone = ym(p.y, p.m); save(); }
+  function periodDue() {
+    const p = prevMonth();
+    const key = ym(p.y, p.m);
+    if (state.settings.periodDone >= key || !state.entries.length) return null;
+    const yearEnd = p.m === 11 || state.settings.periodDone < `${p.y}-01`; // Jahreswechsel seit dem letzten Abschluss
+    return { ...p, key, yearEnd, year: p.m === 11 ? p.y : p.y - 1 };
+  }
+  function periodCard() {
+    const d = periodDue();
+    if (!d) return '';
+    return `<section class="card period">
+      <h2>${d.yearEnd ? 'Jahresabschluss ' + d.year : 'Monatsabschluss ' + MONTHS[d.m] + ' ' + d.y}</h2>
+      <p class="small" style="margin-top:0">${d.yearEnd ? 'Ein neues Jahr hat begonnen.' : 'Ein neuer Monat hat begonnen.'}
+        Sichere jetzt die Daten und lege die Übersicht ab (z.B. in «Dateien» → iCloud Drive oder Synology).</p>
+      ${state.settings.periodSaved === d.key ? '<div class="small pos" style="text-align:center;margin-bottom:4px">✓ Sicherung gespeichert</div>'
+        : '<button class="btn block" id="pb-json">Sicherung speichern</button>'}
+      <div class="grid2" style="margin-top:8px">
+        <button class="btn secondary small" id="pb-month">PDF ${MONTHS_SHORT[d.m]} ${d.y}</button>
+        ${d.yearEnd ? `<button class="btn secondary small" id="pb-year">PDF Jahr ${d.year}</button>` : '<span></span>'}
+      </div>
+      <button class="btn small secondary block" id="pb-done" style="margin-top:8px;background:none;border:0">Erledigt – ausblenden</button>
+    </section>`;
+  }
+  function markPeriodDone() { const d = periodDue(); if (d) { state.settings.periodDone = d.key; save(); } }
+  function bindPeriodCard() {
+    const d = periodDue();
+    if (!d) return;
+    const on = (id, fn) => { const el = document.getElementById(id); el && el.addEventListener('click', fn); };
+    on('pb-json', async () => { if (await exportBackup(d.yearEnd ? `jahr-${d.year}` : d.key)) { state.settings.periodSaved = d.key; save(); render(); } });
+    on('pb-month', () => pdfMonth(d.y, d.m));
+    on('pb-year', () => pdfYear(d.year));
+    on('pb-done', () => { markPeriodDone(); render(); });
+  }
+
   function backupWarning() {
-    if (!state.entries.length) return '';
+    if (!state.entries.length || periodDue()) return '';
     const lb = state.settings.lastBackup;
     const days = lb ? Math.floor((Date.now() - lb) / 86400000) : null;
     if (days !== null && days < 30) return '';
@@ -750,11 +793,12 @@
     setTimeout(() => URL.revokeObjectURL(url), 30000);
     return true;
   }
-  async function exportBackup() {
+  async function exportBackup(label) {
     const data = { ...state, exportedAt: new Date().toISOString(), app: 'zeitkonten', appVersion: APP_VERSION };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const ok = await deliverFile(blob, `zeitkonten-sicherung-${todayISO()}.json`, 'Zeitkonten Sicherung');
+    const ok = await deliverFile(blob, `zeitkonten-sicherung-${typeof label === 'string' ? label : todayISO()}.json`, 'Zeitkonten Sicherung');
     if (ok) { state.settings.lastBackup = Date.now(); save(); render(); toast('Sicherung erstellt'); }
+    return ok;
   }
   function exportCSV() {
     const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
@@ -909,7 +953,7 @@
 
   // ---------- Start ----------
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { state = load(); if (ui.view !== 'add') render(); } });
   window.__zeitkonten = { get state() { return state; }, parseHours, fmtH };

@@ -1,5 +1,5 @@
 // Offline-Cache für die App-Dateien. Bei Änderungen CACHE-Version erhöhen.
-const CACHE = 'zeitkonten-v2';
+const CACHE = 'zeitkonten-v4';
 const ASSETS = [
   './', 'index.html', 'css/app.css', 'js/app.js', 'manifest.webmanifest',
   'vendor/jspdf.umd.min.js', 'vendor/jspdf.plugin.autotable.min.js',
@@ -16,7 +16,8 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   e.respondWith(
-    fetch(e.request).then((res) => {
+    // no-cache: immer beim Server nachfragen, damit Updates sofort ankommen (GitHub Pages cached sonst 10 Min.)
+    fetch(e.request, { cache: 'no-cache' }).then((res) => {
       if (res.ok && new URL(e.request.url).origin === location.origin) {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(e.request, copy));

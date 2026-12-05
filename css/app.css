@@ -191,3 +191,5 @@ input.switch::after { content: ""; position: absolute; top: 2px; left: 2px; widt
   background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .2s; }
 input.switch:checked { background: #34c759; }
 input.switch:checked::after { transform: translateX(20px); }
+
+.card.period { border: 2px solid var(--accent); }
