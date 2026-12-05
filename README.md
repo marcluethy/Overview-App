@@ -15,6 +15,7 @@ Persönliche Web-App (PWA) fürs iPhone, um zwei Zeitkonten im Gleichgewicht zu 
 - **Übersicht** mit Gesamtsaldo, aktuellem Monat und letzten Einträgen.
 - **Monats-** und **Jahresansicht** mit Übertrag, Totals pro Kategorie und **PDF-Export** (über das Teilen-Menü in «Dateien» sichern, mailen usw.).
 - Kategorien umbenennen, einfärben, ausblenden, neue hinzufügen; Anfangssaldo/Übertrag.
+- **Abschluss-Sicherung:** Beim ersten Öffnen nach einem Monats- bzw. Jahreswechsel bietet die Übersicht die fertige Sicherung sowie Monats- und Jahres-PDF an (ein Tipp öffnet das Teilen-Menü). Eine Web-App kann auf dem iPhone nicht im Hintergrund speichern, daher dieser halbautomatische Weg.
 - **Datensicherung** als JSON (Export/Wiederherstellen) und CSV-Export für Excel.
 - Funktioniert offline; keine Server, kein Konto, keine Tracker.
 
