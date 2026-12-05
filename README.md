@@ -1,0 +1,40 @@
+# Zeitkonten
+
+Persönliche Web-App (PWA) fürs iPhone, um zwei Zeitkonten im Gleichgewicht zu halten:
+
+- **Sanität (einzahlen):** Überstunden und zusätzliche Tage für die Sanität Basel.
+- **Ausgleich (abbauen):** Zeit für Privat, SGNOR, SRC, KATAMED und frei definierbare weitere Kategorien.
+
+**Saldo = Sanität − Ausgleich.** Positiv heisst Guthaben (es darf noch abgebaut werden), negativ heisst Rückstand. Ziel: ausgeglichen.
+
+## Funktionen
+
+- Erfassung als **Stunden** (`2:30`, `2,5`, `45m`), **Von–Bis** oder **Tage** (`1`, `0,5`; Umrechnung mit einstellbaren Stunden pro Tag, Standard 8,4 h).
+- **Start/Stopp-Timer** pro Kategorie; läuft weiter, auch wenn die App geschlossen wird.
+- **Übersicht** mit Gesamtsaldo, aktuellem Monat und letzten Einträgen.
+- **Monats-** und **Jahresansicht** mit Übertrag, Totals pro Kategorie und **PDF-Export** (über das Teilen-Menü in «Dateien» sichern, mailen usw.).
+- Kategorien umbenennen, einfärben, ausblenden, neue hinzufügen; Anfangssaldo/Übertrag.
+- **Datensicherung** als JSON (Export/Wiederherstellen) und CSV-Export für Excel.
+- Funktioniert offline; keine Server, kein Konto, keine Tracker.
+
+## Daten
+
+Alle Daten liegen ausschliesslich lokal im Speicher der App auf dem Gerät (`localStorage`). Es wird nichts übertragen. Deshalb regelmässig unter **Mehr → Sichern** eine Sicherung in iCloud Drive oder auf die Synology legen; die App erinnert nach 30 Tagen daran.
+
+## Aufs iPhone
+
+1. Die App muss über HTTPS erreichbar sein (z.B. GitHub Pages: *Settings → Pages → Deploy from branch → `main` / root*).
+2. Die URL in **Safari** öffnen → Teilen-Symbol → **Zum Home-Bildschirm**.
+3. Ab jetzt über das Icon starten. Daten der Home-Bildschirm-App sind getrennt von Safari.
+
+## Entwicklung
+
+Reines HTML/CSS/JavaScript ohne Build-Schritt. Lokal testen:
+
+```sh
+python3 -m http.server 8000
+```
+
+Bei Änderungen an Dateien die Cache-Version in `sw.js` erhöhen, damit installierte Apps das Update laden.
+
+PDF-Erzeugung: [jsPDF](https://github.com/parallax/jsPDF) und [jsPDF-AutoTable](https://github.com/simonbengtsson/jsPDF-AutoTable) (MIT, in `vendor/`).
