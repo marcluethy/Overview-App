@@ -10,6 +10,7 @@ Persönliche Web-App (PWA) fürs iPhone, um zwei Zeitkonten im Gleichgewicht zu 
 ## Funktionen
 
 - Erfassung als **Stunden** (`2:30`, `2,5`, `45m`), **Von–Bis** oder **Tage** (`1`, `0,5`; Umrechnung mit einstellbaren Stunden pro Tag, Standard 8,4 h).
+- **Freizeit-Erfassung:** Bei Ausgleich-Kategorien lässt sich «Vom Sanität-Saldo abziehen» ausschalten. Die Zeit wird dann nur in einem Freizeit-Zähler pro Kategorie gezählt, den man jederzeit abschliessen (auf Null stellen) und unter «Mehr» wieder öffnen kann.
 - **Start/Stopp-Timer** pro Kategorie; läuft weiter, auch wenn die App geschlossen wird.
 - **Übersicht** mit Gesamtsaldo, aktuellem Monat und letzten Einträgen.
 - **Monats-** und **Jahresansicht** mit Übertrag, Totals pro Kategorie und **PDF-Export** (über das Teilen-Menü in «Dateien» sichern, mailen usw.).

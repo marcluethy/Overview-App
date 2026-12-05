@@ -6,7 +6,7 @@
   'use strict';
 
   const STORE_KEY = 'zeitkonten.v1';
-  const APP_VERSION = '1.0.0';
+  const APP_VERSION = '1.1.0';
   const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
   const MONTHS_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
   const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -27,6 +27,7 @@
         { id: 'katamed', name: 'KATAMED', side: 'minus', color: '#d97706', archived: false },
       ],
       entries: [],
+      closures: [], // Abschlüsse der Freizeit-Zähler
       timer: null,
     };
   }
@@ -42,6 +43,7 @@
         settings: { ...d.settings, ...(s.settings || {}) },
         categories: Array.isArray(s.categories) ? s.categories : d.categories,
         entries: Array.isArray(s.entries) ? s.entries : [],
+        closures: Array.isArray(s.closures) ? s.closures : [],
       };
     } catch (e) {
       console.error(e);
@@ -56,7 +58,8 @@
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
   const cat = (id) => state.categories.find(c => c.id === id) || { id, name: '(gelöscht)', side: 'minus', color: '#999' };
-  const signed = (e) => (cat(e.cat).side === 'plus' ? e.min : -e.min);
+  // Freizeit-Einträge (free) werden nur gezählt und nicht vom Saldo abgezogen
+  const signed = (e) => (e.free ? 0 : cat(e.cat).side === 'plus' ? e.min : -e.min);
 
   // ---------- Formatierung ----------
   const pad = (n) => String(n).padStart(2, '0');
@@ -106,19 +109,26 @@
   const inYear = (e, y) => e.date.startsWith(`${y}-`);
 
   function sums(entries) {
-    let plus = 0, minus = 0;
-    const byCat = {};
+    let plus = 0, minus = 0, free = 0;
+    const byCat = {}, freeByCat = {};
     for (const e of entries) {
+      if (e.free) { free += e.min; freeByCat[e.cat] = (freeByCat[e.cat] || 0) + e.min; continue; }
       const c = cat(e.cat);
       if (c.side === 'plus') plus += e.min; else minus += e.min;
       byCat[e.cat] = (byCat[e.cat] || 0) + e.min;
     }
-    return { plus, minus, saldo: plus - minus, byCat };
+    return { plus, minus, saldo: plus - minus, byCat, free, freeByCat };
   }
   const balanceBefore = (iso) => state.settings.startBalanceMin +
     state.entries.filter(e => e.date < iso).reduce((a, e) => a + signed(e), 0);
   const totalBalance = () => state.settings.startBalanceMin + state.entries.reduce((a, e) => a + signed(e), 0);
   const sortedEntries = (list) => [...list].sort((a, b) => (b.date.localeCompare(a.date)) || ((b.start || 0) - (a.start || 0)) || (b.created || 0) - (a.created || 0));
+  // Offener Freizeit-Zähler pro Kategorie (seit dem letzten Abschluss)
+  const openFree = () => {
+    const r = {};
+    for (const e of state.entries) if (e.free && !e.closed) r[e.cat] = (r[e.cat] || 0) + e.min;
+    return r;
+  };
   const activeCats = (side) => state.categories.filter(c => !c.archived && (!side || c.side === side));
 
   // ---------- UI-Grundgerüst ----------
@@ -167,10 +177,10 @@
     return `<li class="tap" data-edit="${e.id}">
       <span class="dot" style="background:${esc(c.color)}"></span>
       <div class="grow">
-        <div class="t">${esc(c.name)}</div>
+        <div class="t">${esc(c.name)}${e.free ? ' <span class="sidetag free">Freizeit</span>' : ''}</div>
         <div class="s">${showDate ? fmtDate(e.date) : ''}${time}${unit}${e.note ? ' · ' + esc(e.note) : ''}</div>
       </div>
-      <span class="num ${cls(v)}">${fmtH(v, true)}</span>
+      ${e.free ? `<span class="num free">${fmtH(e.min)}</span>` : `<span class="num ${cls(v)}">${fmtH(v, true)}</span>`}
     </li>`;
   }
   function bindEditLinks() {
@@ -216,12 +226,43 @@
         </div>
       </section>
 
+      ${renderFreeCard()}
+
       <section class="card">
         <div class="row between"><h2 style="margin:0">Letzte Einträge</h2>
           <button class="btn small secondary" id="new-entry">＋ Neu</button></div>
         ${recent.length ? `<ul class="list" style="margin-top:6px">${recent.map(e => entryLi(e)).join('')}</ul>`
           : `<div class="empty">Noch keine Einträge.<br>Starte den Timer oder erfasse Stunden/Tage.</div>`}
       </section>`;
+  }
+
+  function renderFreeCard() {
+    const open = openFree();
+    const cats = state.categories.filter(c => open[c.id]);
+    if (!cats.length) return '';
+    return `<section class="card"><h2>Freizeit-Zähler (nicht abgezogen)</h2>
+      <ul class="list">${cats.map(c => `<li>
+        <span class="dot" style="background:${esc(c.color)}"></span>
+        <div class="grow"><div class="t">${esc(c.name)}</div>
+          <div class="s">${fmtDays(open[c.id])} Tage · seit ${lastClosureText(c.id)}</div></div>
+        <span class="num free">${fmtH(open[c.id])}</span>
+        <button class="btn small secondary" data-close="${c.id}">Abschliessen</button>
+      </li>`).join('')}</ul></section>`;
+  }
+  function lastClosureText(catId) {
+    const cl = state.closures.filter(x => x.cat === catId).sort((a, b) => b.at - a.at)[0];
+    return cl ? 'Abschluss ' + fmtDate(toISO(new Date(cl.at)), false) : 'Beginn';
+  }
+  function closeFree(catId) {
+    const c = cat(catId);
+    const list = state.entries.filter(e => e.free && !e.closed && e.cat === catId);
+    const min = list.reduce((a, e) => a + e.min, 0);
+    if (!list.length) return;
+    if (!confirm(`Freizeit-Zähler «${c.name}» mit ${fmtH(min)} h abschliessen und auf Null stellen?\n\nDie Einträge bleiben in Monats-/Jahresansicht erhalten.`)) return;
+    const id = uid();
+    list.forEach(e => { e.closed = id; });
+    state.closures.push({ id, cat: catId, at: Date.now(), min, count: list.length });
+    save(); render(); toast(`${c.name}: ${fmtH(min)} h abgeschlossen`);
   }
 
   function renderTimerCard() {
@@ -264,6 +305,7 @@
     n && n.addEventListener('click', () => { ui.form = newForm(); go('add'); });
     bindBackupWarning();
     bindTimer();
+    $view.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => closeFree(b.dataset.close)));
   };
   function bindTimer() {
     $view.querySelectorAll('[data-start]').forEach(b => b.addEventListener('click', () => {
@@ -294,7 +336,7 @@
       mode: 'hours', hours: '', days: '1', from: '', to: '', note: '' };
   }
   function formFromEntry(e) {
-    const f = { id: e.id, date: e.date, cat: e.cat, note: e.note || '', hours: minToInput(e.min), days: e.days ? String(e.days) : '1', from: '', to: '' };
+    const f = { id: e.id, date: e.date, cat: e.cat, free: !!e.free, note: e.note || '', hours: minToInput(e.min), days: e.days ? String(e.days) : '1', from: '', to: '' };
     if (e.days) f.mode = 'days';
     else if (e.start && e.end) { f.mode = 'range'; f.from = fmtTime(e.start); f.to = fmtTime(e.end); }
     else f.mode = 'hours';
@@ -314,6 +356,8 @@
       .map(c => `<option value="${c.id}" ${c.id === f.cat ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
     const seg = (k, l) => `<button type="button" data-mode="${k}" class="${f.mode === k ? 'on' : ''}">${l}</button>`;
     const side = cat(f.cat).side;
+    if (f.free === undefined) f.free = side === 'minus' && !!cat(f.cat).lastFree;
+    if (side === 'plus') f.free = false;
     return `
       <form class="card" id="entry-form" autocomplete="off">
         ${f.fromTimer ? '<div class="warn">Zeit vom Timer übernommen. Bei Bedarf anpassen und speichern.</div>' : ''}
@@ -323,7 +367,13 @@
             <optgroup label="Ausgleich – abbauen">${opts('minus')}</optgroup>
           </select>
         </label>
-        <div class="hint">Wird ${side === 'plus' ? '<b class="pos">dem Saldo gutgeschrieben</b>' : '<b class="neg">vom Saldo abgezogen</b>'}.</div>
+        ${side === 'minus' ? `
+          <label class="switch-row">
+            <span class="grow"><b>Vom Sanität-Saldo abziehen</b><br>
+              <span class="small muted">${f.free ? 'Aus: wird nur im Freizeit-Zähler gezählt.' : 'Ein: baut das Guthaben bei der Sanität ab.'}</span></span>
+            <input type="checkbox" name="deduct" class="switch" ${f.free ? '' : 'checked'}>
+          </label>` : ''}
+        <div class="hint">Wird ${side === 'plus' ? '<b class="pos">dem Saldo gutgeschrieben</b>' : f.free ? '<b class="free">nur gezählt (Freizeit), nicht abgezogen</b>' : '<b class="neg">vom Saldo abgezogen</b>'}.</div>
         <label class="f"><span>Datum</span><input type="date" name="date" value="${esc(f.date)}" required></label>
         <div class="seg">${seg('hours', 'Stunden')}${seg('range', 'Von – Bis')}${seg('days', 'Tage')}</div>
         ${f.mode === 'hours' ? `
@@ -350,6 +400,8 @@
     const fd = new FormData(fm);
     const f = ui.form;
     for (const k of ['cat', 'date', 'hours', 'from', 'to', 'days', 'note']) if (fd.has(k)) f[k] = fd.get(k);
+    const d = fm.querySelector('[name=deduct]');
+    if (d) f.free = !d.checked;
     return f;
   }
   function formMinutes(f) {
@@ -371,7 +423,9 @@
       calc.textContent = isNaN(min) || min <= 0 ? '' : `= ${fmtH(min)} h${f.mode !== 'days' ? ` (≈ ${fmtDays(min)} Tage)` : ''}`;
     };
     fm.addEventListener('input', update);
-    fm.querySelector('[name=cat]').addEventListener('change', () => { readForm(); render(); });
+    fm.querySelector('[name=cat]').addEventListener('change', () => { readForm(); ui.form.free = undefined; render(); });
+    const sw = fm.querySelector('[name=deduct]');
+    sw && sw.addEventListener('change', () => { readForm(); render(); });
     update();
     fm.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => {
       const f = readForm();
@@ -396,9 +450,12 @@
         e.end = e.start + min * 60000;
       } else { delete e.start; delete e.end; }
       if (e.days === undefined) delete e.days;
+      const c = cat(e.cat);
+      if (c.side === 'minus' && f.free) { e.free = true; c.lastFree = true; }
+      else { delete e.free; delete e.closed; if (c.side === 'minus') c.lastFree = false; }
       if (!existing) state.entries.push(e);
       save();
-      toast(existing ? 'Gespeichert' : `Erfasst: ${cat(e.cat).name} ${fmtH(signed(e), true)} h`);
+      toast(existing ? 'Gespeichert' : e.free ? `Freizeit erfasst: ${cat(e.cat).name} ${fmtH(e.min)} h` : `Erfasst: ${cat(e.cat).name} ${fmtH(signed(e), true)} h`);
       const [ey, em] = e.date.split('-').map(Number);
       ui.month = { y: ey, m: em - 1 };
       ui.form = null;
@@ -427,13 +484,17 @@
     return { list, s, before, after: before + s.saldo };
   }
   function catTable(s, totals = true) {
-    const rows = state.categories.filter(c => s.byCat[c.id]).map(c =>
-      `<tr><td><span class="dot" style="background:${esc(c.color)}"></span> ${esc(c.name)}</td>
-        <td><span class="sidetag ${c.side}">${c.side === 'plus' ? '+' : '−'}</span></td>
-        <td>${fmtH(s.byCat[c.id])}</td><td class="muted">${fmtDays(s.byCat[c.id])}</td></tr>`).join('');
-    if (!rows) return '<div class="empty">Keine Einträge</div>';
+    const row = (c, min, tag, label) => `<tr><td><span class="dot" style="background:${esc(c.color)}"></span> ${esc(c.name)}</td>
+        <td><span class="sidetag ${tag}">${label}</span></td>
+        <td>${fmtH(min)}</td><td class="muted">${fmtDays(min)}</td></tr>`;
+    const rows = state.categories.filter(c => s.byCat[c.id]).map(c => row(c, s.byCat[c.id], c.side, c.side === 'plus' ? '+' : '−')).join('');
+    const freeRows = state.categories.filter(c => s.freeByCat[c.id]).map(c => row(c, s.freeByCat[c.id], 'free', 'Freizeit')).join('');
+    if (!rows && !freeRows) return '<div class="empty">Keine Einträge</div>';
     return `<table class="t"><thead><tr><th>Kategorie</th><th></th><th>Std.</th><th>Tage</th></tr></thead><tbody>${rows}</tbody>
-      ${totals ? `<tfoot><tr><td>Saldo</td><td></td><td class="${cls(s.saldo)}">${fmtH(s.saldo, true)}</td><td class="muted">${fmtDays(s.saldo)}</td></tr></tfoot>` : ''}</table>`;
+      ${totals ? `<tfoot><tr><td>Saldo</td><td></td><td class="${cls(s.saldo)}">${fmtH(s.saldo, true)}</td><td class="muted">${fmtDays(s.saldo)}</td></tr></tfoot>` : ''}</table>
+      ${freeRows ? `<div class="small muted" style="margin:14px 0 2px">Freizeit – nur gezählt, nicht abgezogen</div>
+        <table class="t"><tbody>${freeRows}</tbody>
+        <tfoot><tr><td>Total Freizeit</td><td></td><td class="free">${fmtH(s.free)}</td><td class="muted">${fmtDays(s.free)}</td></tr></tfoot></table>` : ''}`;
   }
   function renderMonth() {
     const { y, m } = ui.month;
@@ -456,6 +517,7 @@
           <span class="muted">Übertrag Vormonat <b class="num ${cls(d.before)}">${fmtH(d.before, true)}</b></span>
           <span class="muted">Stand Monatsende <b class="num ${cls(d.after)}">${fmtH(d.after, true)}</b></span>
         </div>
+        ${d.s.free ? `<div class="small muted" style="margin-top:6px">Freizeit (nicht abgezogen): <b class="num free">${fmtH(d.s.free)}</b></div>` : ''}
       </section>
       <section class="card"><h2>Nach Kategorie</h2>${catTable(d.s)}</section>
       <section class="card"><h2>Einträge</h2>
@@ -510,6 +572,7 @@
           <span class="muted">Übertrag Vorjahr <b class="num ${cls(d.before)}">${fmtH(d.before, true)}</b></span>
           <span class="muted">Stand Jahresende <b class="num ${cls(d.after)}">${fmtH(d.after, true)}</b></span>
         </div>
+        ${d.s.free ? `<div class="small muted" style="margin-top:6px">Freizeit (nicht abgezogen): <b class="num free">${fmtH(d.s.free)}</b></div>` : ''}
       </section>
       <section class="card"><h2>Monate</h2>
         <table class="t"><thead><tr><th>Monat</th><th>Sanität</th><th>Ausgl.</th><th>Saldo</th><th>Stand</th></tr></thead>
@@ -577,6 +640,16 @@
         <button class="btn small" id="nc-add">Hinzufügen</button>
       </section>
 
+      ${state.closures.length ? `<section class="card"><h2>Abschlüsse Freizeit-Zähler</h2>
+        <ul class="list">${[...state.closures].sort((a, b) => b.at - a.at).map(cl => `<li>
+          <span class="dot" style="background:${esc(cat(cl.cat).color)}"></span>
+          <div class="grow"><div class="t">${esc(cat(cl.cat).name)}</div>
+            <div class="s">${fmtDate(toISO(new Date(cl.at)))} · ${cl.count} Einträge</div></div>
+          <span class="num free">${fmtH(cl.min)}</span>
+          <button class="iconbtn" data-undo="${cl.id}" title="Rückgängig">↺</button></li>`).join('')}</ul>
+        <div class="small muted" style="margin-top:6px">↺ öffnet einen Abschluss wieder; die Stunden zählen dann wieder im Zähler.</div>
+      </section>` : ''}
+
       <section class="card"><h2>Datensicherung</h2>
         <p class="small muted" style="margin-top:0">Alle Daten liegen nur lokal auf diesem Gerät. Sichere regelmässig eine Kopie
           (z.B. in «Dateien» → iCloud Drive oder Synology). Letzte Sicherung: <b>${lb}</b></p>
@@ -634,6 +707,13 @@
         color: document.getElementById('nc-color').value, archived: false });
       save(); render(); toast('Kategorie hinzugefügt');
     };
+    $view.querySelectorAll('[data-undo]').forEach(b => b.addEventListener('click', () => {
+      const cl = state.closures.find(x => x.id === b.dataset.undo);
+      if (!cl || !confirm(`Abschluss «${cat(cl.cat).name}» (${fmtH(cl.min)} h) rückgängig machen?`)) return;
+      state.entries.forEach(e => { if (e.closed === cl.id) delete e.closed; });
+      state.closures = state.closures.filter(x => x !== cl);
+      save(); render(); toast('Abschluss rückgängig gemacht');
+    }));
     document.getElementById('exp').onclick = exportBackup;
     document.getElementById('csv').onclick = exportCSV;
     const file = document.getElementById('imp-file');
@@ -678,12 +758,12 @@
   }
   function exportCSV() {
     const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
-    const rows = [['Datum', 'Kategorie', 'Konto', 'Stunden', 'Minuten', 'Tage', 'Von', 'Bis', 'Notiz'].join(';')];
+    const rows = [['Datum', 'Kategorie', 'Konto', 'Stunden', 'Minuten', 'Tage', 'Von', 'Bis', 'Notiz', 'Freizeit (nicht abgezogen)'].join(';')];
     for (const e of sortedEntries(state.entries).reverse()) {
       const c = cat(e.cat);
       rows.push([fmtDate(e.date, false), q(c.name), c.side === 'plus' ? 'Sanität' : 'Ausgleich',
         (signed(e) / 60).toFixed(2).replace('.', ','), signed(e), e.days ? String(e.days).replace('.', ',') : '',
-        e.start ? fmtTime(e.start) : '', e.end ? fmtTime(e.end) : '', q(e.note)].join(';'));
+        e.start ? fmtTime(e.start) : '', e.end ? fmtTime(e.end) : '', q(e.note), e.free ? (e.min / 60).toFixed(2).replace('.', ',') : ''].join(';'));
     }
     const blob = new Blob(['﻿' + rows.join('\r\n')], { type: 'text/csv' });
     deliverFile(blob, `zeitkonten-${todayISO()}.csv`, 'Zeitkonten CSV');
@@ -735,11 +815,15 @@
     });
     return y + 22;
   }
-  const C_PLUS = [15, 118, 110], C_MINUS = [180, 83, 9], C_TXT = [15, 23, 42];
+  const C_PLUS = [15, 118, 110], C_MINUS = [180, 83, 9], C_TXT = [15, 23, 42], C_FREE = [79, 70, 229];
   const colorFor = (min) => (min > 0 ? C_PLUS : min < 0 ? C_MINUS : C_TXT);
   function catRows(s) {
-    return state.categories.filter(c => s.byCat[c.id]).map(c => [c.name, c.side === 'plus' ? 'Sanität (+)' : 'Ausgleich (−)'.replace('−', '-'),
-      pdfH(s.byCat[c.id]), fmtDays(s.byCat[c.id])]);
+    return [
+      ...state.categories.filter(c => s.byCat[c.id]).map(c => [c.name, c.side === 'plus' ? 'Sanität (+)' : 'Ausgleich (-)',
+        pdfH(s.byCat[c.id]), fmtDays(s.byCat[c.id])]),
+      ...state.categories.filter(c => s.freeByCat[c.id]).map(c => [c.name, 'Freizeit (nicht abgezogen)',
+        pdfH(s.freeByCat[c.id]), fmtDays(s.freeByCat[c.id])]),
+    ];
   }
   function catTableStyles() {
     return { columnStyles: { 2: { halign: 'right' }, 3: { halign: 'right' } },
@@ -771,10 +855,12 @@
       head: [['Datum', 'Kategorie', 'Zeit', 'Notiz', '+/- Std.']],
       body: list.length ? list.map(e => [fmtDate(e.date), cat(e.cat).name,
         e.start && e.end ? `${fmtTime(e.start)}-${fmtTime(e.end)}` : e.days ? `${String(e.days).replace('.', ',')} Tg.` : '',
-        e.note || '', pdfH(signed(e), true)]) : [['', 'Keine Einträge', '', '', '']],
+        e.note || '', e.free ? `(${pdfH(e.min)})` : pdfH(signed(e), true)]) : [['', 'Keine Einträge', '', '', '']],
       columnStyles: { 0: { cellWidth: 26 }, 2: { cellWidth: 22 }, 4: { halign: 'right', cellWidth: 20 } },
-      didParseCell: (c) => { if (c.section === 'body' && c.column.index === 4 && c.cell.raw) c.cell.styles.textColor = String(c.cell.raw).startsWith('-') ? C_MINUS : C_PLUS; },
+      didParseCell: (c) => { if (c.section === 'body' && c.column.index === 4 && c.cell.raw) c.cell.styles.textColor = String(c.cell.raw).startsWith('(') ? C_FREE : String(c.cell.raw).startsWith('-') ? C_MINUS : C_PLUS; },
     });
+    if (d.s.free) { const fy = doc.lastAutoTable.finalY + 6; doc.setFontSize(8); doc.setTextColor(100);
+      doc.text('Werte in Klammern = Freizeit, nur gezählt und nicht vom Saldo abgezogen.', 15, fy); doc.setTextColor(0); }
     pdfFooter(doc);
     await deliverFile(doc.output('blob'), `Zeitkonten_${y}-${pad(m + 1)}.pdf`, `Zeitkonten ${MONTHS[m]} ${y}`);
   }
@@ -800,17 +886,20 @@
       didParseCell: (c) => { if (c.section === 'body' && c.column.index === 3 && c.cell.raw !== '-') c.cell.styles.textColor = String(c.cell.raw).startsWith('-') ? C_MINUS : C_PLUS; },
     });
     // Monats-Kategorien-Matrix
-    const used = state.categories.filter(c => d.s.byCat[c.id]);
+    const used = [
+      ...state.categories.filter(c => d.s.byCat[c.id]).map(c => ({ c, key: 'byCat', p: c.side === 'plus' ? '+ ' : '- ' })),
+      ...state.categories.filter(c => d.s.freeByCat[c.id]).map(c => ({ c, key: 'freeByCat', p: 'F ' })),
+    ];
     doc.setFontSize(11); doc.setFont('helvetica', 'bold'); doc.text('Nach Kategorie', 15, yy + 10); doc.setFont('helvetica', 'normal');
     yy = autoTable(doc, { startY: yy + 13, head: [['Kategorie', 'Konto', 'Stunden', 'Tage']], body: catRows(d.s),
       foot: [['Saldo', '', pdfH(d.s.saldo, true), fmtDays(d.s.saldo)]], ...catTableStyles() });
     if (used.length) {
       doc.addPage();
-      doc.setFontSize(11); doc.setFont('helvetica', 'bold'); doc.text(`Kategorien pro Monat ${y} (Stunden)`, 15, 20); doc.setFont('helvetica', 'normal');
+      doc.setFontSize(11); doc.setFont('helvetica', 'bold'); doc.text(`Kategorien pro Monat ${y} (Stunden; + Sanität, - Ausgleich, F Freizeit)`, 15, 20); doc.setFont('helvetica', 'normal');
       autoTable(doc, { startY: 24, styles: { fontSize: 8, cellPadding: 1.5 },
-        head: [['Monat', ...used.map(c => (c.side === 'plus' ? '+ ' : '- ') + c.name)]],
-        body: d.months.map(x => [MONTHS_SHORT[x.m], ...used.map(c => x.byCat[c.id] ? pdfH(x.byCat[c.id]) : '')]),
-        foot: [['Total', ...used.map(c => pdfH(d.s.byCat[c.id]))]],
+        head: [['Monat', ...used.map(u => u.p + u.c.name)]],
+        body: d.months.map(x => [MONTHS_SHORT[x.m], ...used.map(u => x[u.key][u.c.id] ? pdfH(x[u.key][u.c.id]) : '')]),
+        foot: [['Total', ...used.map(u => pdfH(d.s[u.key][u.c.id]))]],
         columnStyles: Object.fromEntries(used.map((_, i) => [i + 1, { halign: 'right' }])),
       });
     }
