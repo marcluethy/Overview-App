@@ -39,4 +39,14 @@ python3 -m http.server 8000
 
 Bei Änderungen an Dateien die Cache-Version in `sw.js` erhöhen, damit installierte Apps das Update laden.
 
+### Automatische Tests
+
+```sh
+npm install
+npx playwright install chromium   # einmalig
+npm test
+```
+
+Die Tests (`tests/app.spec.js`) öffnen die App in iPhone-Grösse und prüfen Rechnen, Erfassen, Timer, Freizeit, Kategorien, Monat/Jahr mit PDF, Sicherung, Abschluss-Karte und die Übernahme alter Daten. Auf GitHub laufen sie bei jedem Pull Request automatisch (Chromium und WebKit/Safari-Engine); erst bei grünem Häkchen mergen. Neue Funktionen bekommen immer passende Tests.
+
 PDF-Erzeugung: [jsPDF](https://github.com/parallax/jsPDF) und [jsPDF-AutoTable](https://github.com/simonbengtsson/jsPDF-AutoTable) (MIT, in `vendor/`).

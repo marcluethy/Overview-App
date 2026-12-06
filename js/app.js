@@ -999,6 +999,7 @@
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { state = load(); if (ui.view !== 'add') render(); } });
-  window.__zeitkonten = { get state() { return state; }, parseHours, fmtH };
+  // Für automatische Tests
+  window.__zeitkonten = { get state() { return state; }, parseHours, fmtH, fmtDays, totalBalance, sums, openFree, sortedCats, periodDue, rangeMinutes };
   render();
 })();
