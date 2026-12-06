@@ -1,0 +1,111 @@
+{
+ "version": 1,
+ "settings": {
+  "hoursPerDay": 8.4,
+  "startBalanceMin": 0,
+  "lastBackup": null
+ },
+ "categories": [
+  {
+   "id": "san",
+   "name": "Sanität Basel",
+   "side": "plus",
+   "color": "#0f766e",
+   "archived": false
+  },
+  {
+   "id": "privat",
+   "name": "Privat",
+   "side": "minus",
+   "color": "#64748b",
+   "archived": false
+  },
+  {
+   "id": "sgnor",
+   "name": "SGNOR",
+   "side": "minus",
+   "color": "#7c3aed",
+   "archived": false
+  },
+  {
+   "id": "src",
+   "name": "SRC",
+   "side": "minus",
+   "color": "#dc2626",
+   "archived": false
+  },
+  {
+   "id": "katamed",
+   "name": "KATAMED",
+   "side": "minus",
+   "color": "#d97706",
+   "archived": false
+  }
+ ],
+ "entries": [
+  {
+   "id": "mxalgnpb6ea2k",
+   "created": 1796486138111,
+   "date": "2026-12-02",
+   "cat": "san",
+   "min": 504,
+   "note": "Zusatzschicht",
+   "days": 1
+  },
+  {
+   "id": "mxalgntger4rk",
+   "created": 1796486138260,
+   "date": "2026-12-03",
+   "cat": "san",
+   "min": 150,
+   "note": "Überzeit"
+  },
+  {
+   "id": "mxalgnxrgxurh",
+   "created": 1796486138415,
+   "date": "2026-12-03",
+   "cat": "sgnor",
+   "min": 135,
+   "note": "Vorstand",
+   "start": 1796320800000,
+   "end": 1796328900000
+  },
+  {
+   "id": "mxalgo1tyxtkm",
+   "created": 1796486138561,
+   "date": "2026-12-04",
+   "cat": "katamed",
+   "min": 90,
+   "note": ""
+  },
+  {
+   "id": "mxalgo5i5uqk0",
+   "created": 1796486138694,
+   "date": "2026-11-20",
+   "cat": "privat",
+   "min": 252,
+   "note": "Arzt",
+   "days": 0.5
+  },
+  {
+   "id": "mxalgo96a4hda",
+   "created": 1796486138826,
+   "date": "2026-01-15",
+   "cat": "src",
+   "min": 180,
+   "note": "Kurs"
+  },
+  {
+   "id": "mxalgpblxmd48",
+   "created": 1796486140209,
+   "date": "2026-12-05",
+   "cat": "src",
+   "min": 1,
+   "note": "",
+   "start": 1796486138893,
+   "end": 1796486198893
+  }
+ ],
+ "timer": null,
+ "app": "zeitkonten"
+}
