@@ -6,7 +6,7 @@
   'use strict';
 
   const STORE_KEY = 'zeitkonten.v1';
-  const APP_VERSION = '1.2.1';
+  const APP_VERSION = '1.3.0';
   const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
   const MONTHS_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
   const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -129,7 +129,11 @@
     for (const e of state.entries) if (e.free && !e.closed) r[e.cat] = (r[e.cat] || 0) + e.min;
     return r;
   };
-  const activeCats = (side) => state.categories.filter(c => !c.archived && (!side || c.side === side));
+  // Reihenfolge der Kategorien: manuell (Reihenfolge im Array) oder alphabetisch
+  const sortedCats = () => state.settings.catSort === 'alpha'
+    ? [...state.categories].sort((a, b) => a.name.localeCompare(b.name, 'de-CH', { sensitivity: 'base' }))
+    : state.categories;
+  const activeCats = (side) => sortedCats().filter(c => !c.archived && (!side || c.side === side));
 
   // ---------- UI-Grundgerüst ----------
   const $view = document.getElementById('view');
@@ -239,7 +243,7 @@
 
   function renderFreeCard() {
     const open = openFree();
-    const cats = state.categories.filter(c => open[c.id]);
+    const cats = sortedCats().filter(c => open[c.id]);
     if (!cats.length) return '';
     return `<section class="card"><h2>Freizeit-Zähler (nicht abgezogen)</h2>
       <ul class="list">${cats.map(c => `<li>
@@ -353,7 +357,7 @@
 
   function renderForm() {
     const f = ui.form;
-    const opts = (side) => state.categories.filter(c => c.side === side && (!c.archived || c.id === f.cat))
+    const opts = (side) => sortedCats().filter(c => c.side === side && (!c.archived || c.id === f.cat))
       .map(c => `<option value="${c.id}" ${c.id === f.cat ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
     const seg = (k, l) => `<button type="button" data-mode="${k}" class="${f.mode === k ? 'on' : ''}">${l}</button>`;
     const side = cat(f.cat).side;
@@ -488,8 +492,8 @@
     const row = (c, min, tag, label) => `<tr><td><span class="dot" style="background:${esc(c.color)}"></span> ${esc(c.name)}</td>
         <td><span class="sidetag ${tag}">${label}</span></td>
         <td>${fmtH(min)}</td><td class="muted">${fmtDays(min)}</td></tr>`;
-    const rows = state.categories.filter(c => s.byCat[c.id]).map(c => row(c, s.byCat[c.id], c.side, c.side === 'plus' ? '+' : '−')).join('');
-    const freeRows = state.categories.filter(c => s.freeByCat[c.id]).map(c => row(c, s.freeByCat[c.id], 'free', 'Freizeit')).join('');
+    const rows = sortedCats().filter(c => s.byCat[c.id]).map(c => row(c, s.byCat[c.id], c.side, c.side === 'plus' ? '+' : '−')).join('');
+    const freeRows = sortedCats().filter(c => s.freeByCat[c.id]).map(c => row(c, s.freeByCat[c.id], 'free', 'Freizeit')).join('');
     if (!rows && !freeRows) return '<div class="empty">Keine Einträge</div>';
     return `<table class="t"><thead><tr><th>Kategorie</th><th></th><th>Std.</th><th>Tage</th></tr></thead><tbody>${rows}</tbody>
       ${totals ? `<tfoot><tr><td>Saldo</td><td></td><td class="${cls(s.saldo)}">${fmtH(s.saldo, true)}</td><td class="muted">${fmtDays(s.saldo)}</td></tr></tfoot>` : ''}</table>
@@ -652,7 +656,7 @@
   }
   function renderFreeSettings() {
     const open = openFree();
-    const cats = state.categories.filter(c => open[c.id]);
+    const cats = sortedCats().filter(c => open[c.id]);
     if (!cats.length && !state.closures.length) return '';
     return `<section class="card"><h2>Freizeit-Zähler abschliessen</h2>
       ${cats.length ? `<ul class="list">${cats.map(c => `<li>
@@ -674,11 +678,14 @@
 
   function renderSettings() {
     const st = state.settings;
-    const catRow = (c) => `<li>
+    const catRow = (c, i, arr) => `<li>
       <input type="color" value="${esc(c.color)}" data-color="${c.id}" style="width:44px;flex:none">
       <input value="${esc(c.name)}" data-name="${c.id}" class="grow" ${c.archived ? 'style="opacity:.5"' : ''}>
+      ${manual ? `<button class="iconbtn narrow" data-move="${c.id}" data-dir="-1" title="Nach oben" ${i === 0 ? 'disabled' : ''}>↑</button>
+      <button class="iconbtn narrow" data-move="${c.id}" data-dir="1" title="Nach unten" ${i === arr.length - 1 ? 'disabled' : ''}>↓</button>` : ''}
       <button class="iconbtn" data-arch="${c.id}" title="${c.archived ? 'Reaktivieren' : 'Ausblenden'}">${c.archived ? '↺' : '✕'}</button>
     </li>`;
+    const manual = st.catSort !== 'alpha';
     const lb = st.lastBackup ? new Date(st.lastBackup).toLocaleString('de-CH') : 'noch nie';
     return `
       <section class="card"><h2>Grundeinstellungen</h2>
@@ -689,11 +696,19 @@
         <button class="btn small" id="save-settings">Übernehmen</button>
       </section>
 
+      <section class="card"><h2>Reihenfolge der Kategorien</h2>
+        <div class="seg" style="margin-bottom:4px">
+          <button type="button" data-sort="manual" class="${manual ? 'on' : ''}">Manuell (↑ ↓)</button>
+          <button type="button" data-sort="alpha" class="${manual ? '' : 'on'}">Alphabetisch A–Z</button>
+        </div>
+        <div class="small muted">Gilt überall: Timer, Erfassen, Monat, Jahr und PDF.</div>
+      </section>
+
       <section class="card"><h2>Sanität – einzahlen</h2>
-        <ul class="list">${state.categories.filter(c => c.side === 'plus').map(catRow).join('')}</ul>
+        <ul class="list">${sortedCats().filter(c => c.side === 'plus').map(catRow).join('')}</ul>
       </section>
       <section class="card"><h2>Ausgleich – abbauen</h2>
-        <ul class="list">${state.categories.filter(c => c.side === 'minus').map(catRow).join('')}</ul>
+        <ul class="list">${sortedCats().filter(c => c.side === 'minus').map(catRow).join('')}</ul>
       </section>
       <section class="card"><h2>Neue Kategorie</h2>
         <label class="f"><span>Name</span><input id="nc-name" placeholder="z.B. Projekt X"></label>
@@ -738,6 +753,19 @@
     $view.querySelectorAll('[data-name]').forEach(inp => inp.addEventListener('change', () => {
       const c = cat(inp.dataset.name); const v = inp.value.trim();
       if (v) { c.name = v; save(); toast('Umbenannt'); } else inp.value = c.name;
+    }));
+    $view.querySelectorAll('[data-sort]').forEach(b => b.addEventListener('click', () => {
+      state.settings.catSort = b.dataset.sort; save(); render();
+    }));
+    $view.querySelectorAll('[data-move]').forEach(b => b.addEventListener('click', () => {
+      const c = cat(b.dataset.move);
+      const same = state.categories.filter(x => x.side === c.side);
+      const j = same.indexOf(c) + Number(b.dataset.dir);
+      if (j < 0 || j >= same.length) return;
+      const other = same[j];
+      const a = state.categories.indexOf(c), o = state.categories.indexOf(other);
+      state.categories[a] = other; state.categories[o] = c;
+      save(); render();
     }));
     $view.querySelectorAll('[data-color]').forEach(inp => inp.addEventListener('change', () => {
       cat(inp.dataset.color).color = inp.value; save();
@@ -877,9 +905,9 @@
   const colorFor = (min) => (min > 0 ? C_PLUS : min < 0 ? C_MINUS : C_TXT);
   function catRows(s) {
     return [
-      ...state.categories.filter(c => s.byCat[c.id]).map(c => [c.name, c.side === 'plus' ? 'Sanität (+)' : 'Ausgleich (-)',
+      ...sortedCats().filter(c => s.byCat[c.id]).map(c => [c.name, c.side === 'plus' ? 'Sanität (+)' : 'Ausgleich (-)',
         pdfH(s.byCat[c.id]), fmtDays(s.byCat[c.id])]),
-      ...state.categories.filter(c => s.freeByCat[c.id]).map(c => [c.name, 'Freizeit (nicht abgezogen)',
+      ...sortedCats().filter(c => s.freeByCat[c.id]).map(c => [c.name, 'Freizeit (nicht abgezogen)',
         pdfH(s.freeByCat[c.id]), fmtDays(s.freeByCat[c.id])]),
     ];
   }
@@ -945,8 +973,8 @@
     });
     // Monats-Kategorien-Matrix
     const used = [
-      ...state.categories.filter(c => d.s.byCat[c.id]).map(c => ({ c, key: 'byCat', p: c.side === 'plus' ? '+ ' : '- ' })),
-      ...state.categories.filter(c => d.s.freeByCat[c.id]).map(c => ({ c, key: 'freeByCat', p: 'F ' })),
+      ...sortedCats().filter(c => d.s.byCat[c.id]).map(c => ({ c, key: 'byCat', p: c.side === 'plus' ? '+ ' : '- ' })),
+      ...sortedCats().filter(c => d.s.freeByCat[c.id]).map(c => ({ c, key: 'freeByCat', p: 'F ' })),
     ];
     doc.setFontSize(11); doc.setFont('helvetica', 'bold'); doc.text('Nach Kategorie', 15, yy + 10); doc.setFont('helvetica', 'normal');
     yy = autoTable(doc, { startY: yy + 13, head: [['Kategorie', 'Konto', 'Stunden', 'Tage']], body: catRows(d.s),

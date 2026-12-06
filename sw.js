@@ -1,5 +1,5 @@
 // Offline-Cache für die App-Dateien. Bei Änderungen CACHE-Version erhöhen.
-const CACHE = 'zeitkonten-v5';
+const CACHE = 'zeitkonten-v6';
 const ASSETS = [
   './', 'index.html', 'css/app.css', 'js/app.js', 'manifest.webmanifest',
   'vendor/jspdf.umd.min.js', 'vendor/jspdf.plugin.autotable.min.js',

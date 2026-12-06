@@ -193,3 +193,6 @@ input.switch:checked { background: #34c759; }
 input.switch:checked::after { transform: translateX(20px); }
 
 .card.period { border: 2px solid var(--accent); }
+
+.iconbtn.narrow { width: 32px; flex: none; }
+.iconbtn:disabled { opacity: .3; }
