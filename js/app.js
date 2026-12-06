@@ -6,7 +6,7 @@
   'use strict';
 
   const STORE_KEY = 'zeitkonten.v1';
-  const APP_VERSION = '1.3.0';
+  const APP_VERSION = '1.3.1';
   const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
   const MONTHS_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
   const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -234,9 +234,8 @@
       ${renderFreeCard()}
 
       <section class="card">
-        <div class="row between"><h2 style="margin:0">Letzte Einträge</h2>
-          <button class="btn small secondary" id="new-entry">＋ Neu</button></div>
-        ${recent.length ? `<ul class="list" style="margin-top:6px">${recent.map(e => entryLi(e)).join('')}</ul>`
+        <h2>Letzte Einträge</h2>
+        ${recent.length ? `<ul class="list">${recent.map(e => entryLi(e)).join('')}</ul>`
           : `<div class="empty">Noch keine Einträge.<br>Starte den Timer oder erfasse Stunden/Tage.</div>`}
       </section>`;
   }
@@ -274,7 +273,8 @@
     const t = state.timer;
     if (t) {
       const c = cat(t.cat);
-      return `<h2>Timer läuft</h2>
+      return `<div class="row between" style="margin-bottom:10px"><h2 style="margin:0">Timer läuft</h2>
+        <button class="btn small" id="new-entry">＋ Neu</button></div>
         <div class="timer-run">
           <span class="pulse"></span>
           <div class="grow">
@@ -288,7 +288,8 @@
         </div>`;
     }
     const chip = (c) => `<button class="chip" data-start="${c.id}"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</button>`;
-    return `<h2>Timer starten</h2>
+    return `<div class="row between" style="margin-bottom:10px"><h2 style="margin:0">Timer starten</h2>
+        <button class="btn small" id="new-entry">＋ Neu</button></div>
       <div class="small muted" style="margin-bottom:6px">Sanität (einzahlen)</div>
       <div class="chips">${activeCats('plus').map(chip).join('')}</div>
       <div class="small muted" style="margin:10px 0 6px">Ausgleich (abbauen)</div>
