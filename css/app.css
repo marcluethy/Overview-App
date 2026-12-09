@@ -196,3 +196,4 @@ input.switch:checked::after { transform: translateX(20px); }
 
 .iconbtn.narrow { width: 32px; flex: none; }
 .iconbtn:disabled { opacity: .3; }
+#timer-start { margin-bottom: 14px; }
