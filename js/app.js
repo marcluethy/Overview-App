@@ -6,7 +6,7 @@
   'use strict';
 
   const STORE_KEY = 'zeitkonten.v1';
-  const APP_VERSION = '1.3.1';
+  const APP_VERSION = '1.4.0';
   const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
   const MONTHS_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
   const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -220,7 +220,8 @@
         </div>
       </section>
 
-      <section class="card" id="timer-card">${renderTimerCard()}</section>
+      ${state.timer ? `<section class="card" id="timer-card">${renderTimerCard()}</section>` : ''}
+      <section class="card" id="pick-card">${renderPickCard()}</section>
 
       <section class="card">
         <h2>${MONTHS[m]} ${y}</h2>
@@ -273,8 +274,7 @@
     const t = state.timer;
     if (t) {
       const c = cat(t.cat);
-      return `<div class="row between" style="margin-bottom:10px"><h2 style="margin:0">Timer läuft</h2>
-        <button class="btn small" id="new-entry">＋ Neu</button></div>
+      return `<h2>Timer läuft</h2>
         <div class="timer-run">
           <span class="pulse"></span>
           <div class="grow">
@@ -287,9 +287,12 @@
           <button class="btn stop" id="timer-stop">■ Stopp</button>
         </div>`;
     }
-    const chip = (c) => `<button class="chip" data-start="${c.id}"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</button>`;
-    return `<div class="row between" style="margin-bottom:10px"><h2 style="margin:0">Timer starten</h2>
-        <button class="btn small" id="new-entry">＋ Neu</button></div>
+    return '';
+  }
+  // Kategorie antippen öffnet «Erfassen» mit dieser Kategorie (Timer dort startbar)
+  function renderPickCard() {
+    const chip = (c) => `<button class="chip" data-pick="${c.id}"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</button>`;
+    return `<h2>Erfassen</h2>
       <div class="small muted" style="margin-bottom:6px">Sanität (einzahlen)</div>
       <div class="chips">${activeCats('plus').map(chip).join('')}</div>
       <div class="small muted" style="margin:10px 0 6px">Ausgleich (abbauen)</div>
@@ -307,23 +310,20 @@
   const bind = {};
   bind.home = () => {
     bindEditLinks();
-    const n = document.getElementById('new-entry');
-    n && n.addEventListener('click', () => { ui.form = newForm(); go('add'); });
+    $view.querySelectorAll('[data-pick]').forEach(b => b.addEventListener('click', () => {
+      ui.form = { ...newForm(), cat: b.dataset.pick }; go('add');
+    }));
     bindBackupWarning();
     bindPeriodCard();
     bindTimer();
   };
   function bindTimer() {
-    $view.querySelectorAll('[data-start]').forEach(b => b.addEventListener('click', () => {
-      state.timer = { cat: b.dataset.start, start: Date.now() };
-      save(); render(); toast('Timer gestartet');
-    }));
     const stop = document.getElementById('timer-stop');
     stop && stop.addEventListener('click', () => {
       const t = state.timer;
       const end = Date.now();
       const min = Math.max(1, Math.round((end - t.start) / 60000));
-      ui.form = { ...newForm(), cat: t.cat, date: toISO(new Date(t.start)), mode: 'range',
+      ui.form = { ...newForm(), cat: t.cat, free: t.free, note: t.note || '', date: toISO(new Date(t.start)), mode: 'range',
         from: fmtTime(t.start), to: fmtTime(end), hours: minToInput(min), fromTimer: true, start: t.start, end, timerMin: min };
       state.timer = null; save();
       toast('Timer gestoppt – bitte prüfen und speichern');
@@ -380,6 +380,9 @@
             <input type="checkbox" name="deduct" class="switch" ${f.free ? '' : 'checked'}>
           </label>` : ''}
         <div class="hint">Wird ${side === 'plus' ? '<b class="pos">dem Saldo gutgeschrieben</b>' : f.free ? '<b class="free">nur gezählt (Freizeit), nicht abgezogen</b>' : '<b class="neg">vom Saldo abgezogen</b>'}.</div>
+        ${!f.id && !f.fromTimer ? (state.timer
+          ? `<div class="hint">Timer läuft bereits (${esc(cat(state.timer.cat).name)}).</div>`
+          : `<button type="button" class="btn secondary block" id="timer-start">▶ Timer starten</button>`) : ''}
         <label class="f"><span>Datum</span><input type="date" name="date" value="${esc(f.date)}" required></label>
         <div class="seg">${seg('hours', 'Stunden')}${seg('range', 'Von – Bis')}${seg('days', 'Tage')}</div>
         ${f.mode === 'hours' ? `
@@ -466,6 +469,14 @@
       ui.month = { y: ey, m: em - 1 };
       ui.form = null;
       go(existing ? 'month' : 'home');
+    });
+    const ts = document.getElementById('timer-start');
+    ts && ts.addEventListener('click', () => {
+      const f = readForm();
+      state.timer = { cat: f.cat, start: Date.now() };
+      if (cat(f.cat).side === 'minus') state.timer.free = !!f.free;
+      if ((f.note || '').trim()) state.timer.note = f.note.trim();
+      save(); ui.form = null; toast(`Timer gestartet: ${cat(f.cat).name}`); go('home');
     });
     const del = document.getElementById('del');
     del && del.addEventListener('click', () => {

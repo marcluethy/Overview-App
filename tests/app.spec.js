@@ -24,6 +24,11 @@ async function openApp(page, { data, now } = {}) {
 const state = (page) => page.evaluate(() => JSON.parse(JSON.stringify(window.__zeitkonten.state)));
 const saldoMin = (page) => page.evaluate(() => window.__zeitkonten.totalBalance());
 const tab = (page, view) => page.click(`.tabbar [data-view=${view}]`);
+async function startTimer(page, cat) {
+  await page.click(`[data-pick=${cat}]`);
+  await page.click('#timer-start');
+  await expect(page.locator('#timer-stop')).toBeVisible();
+}
 
 async function addEntry(page, { cat, date = '2026-12-03', hours, days, range, note, deduct }) {
   await tab(page, 'add');
@@ -122,7 +127,7 @@ test('Eintrag bearbeiten, duplizieren und löschen', async ({ page }) => {
 // ---------- Timer ----------
 test('Timer: starten, übersteht Neuladen, stoppen erzeugt Eintrag', async ({ page }) => {
   const errors = await openApp(page, { now: '2026-12-05T14:00:00' });
-  await page.click('[data-start=sgnor]');
+  await startTimer(page, 'sgnor');
   await expect(page.locator('#timer-stop')).toBeVisible();
   await page.clock.fastForward('01:30:00');
   await page.reload(); // App geschlossen und wieder geöffnet
@@ -142,22 +147,73 @@ test('Timer: starten, übersteht Neuladen, stoppen erzeugt Eintrag', async ({ pa
 
 test('Timer: kurzer Lauf zählt 1 Minute, nicht 24 Stunden', async ({ page }) => {
   await openApp(page, { now: '2026-12-05T14:00:00' });
-  await page.click('[data-start=src]');
+  await startTimer(page, 'src');
   await page.clock.fastForward('00:00:20');
   await page.click('#timer-stop');
   await page.click('button[type=submit]');
   expect((await state(page)).entries[0].min).toBe(1);
 });
 
-test('«+ Neu» in der Timer-Karte öffnet Erfassen, laufender Timer bleibt', async ({ page }) => {
-  await openApp(page);
-  await page.click('#new-entry');
+test('Kategorie antippen öffnet Erfassen vorausgefüllt, kein «+ Neu» mehr', async ({ page }) => {
+  const errors = await openApp(page);
+  await expect(page.locator('#new-entry')).toHaveCount(0);
+  await expect(page.locator('#pick-card h2')).toHaveText('Erfassen');
+  await page.click('[data-pick=src]');
   await expect(page.locator('#view-title')).toHaveText('Erfassen');
+  await expect(page.locator('select[name=cat]')).toHaveValue('src');
+  await expect(page.locator('input[name=deduct]')).toBeChecked();
+  await page.fill('input[name=hours]', '2');
+  await page.click('button[type=submit]');
+  const s = await state(page);
+  expect(s.entries[0]).toMatchObject({ cat: 'src', min: 120 });
+  expect(s.timer).toBeNull();
+  // Sanität: kein Saldo-Schalter
+  await page.click('[data-pick=san]');
+  await expect(page.locator('select[name=cat]')).toHaveValue('san');
+  await expect(page.locator('input[name=deduct]')).toHaveCount(0);
+  // Schalter-Vorgabe «aus» wird pro Kategorie gemerkt
   await tab(page, 'home');
-  await page.click('[data-start=src]');
-  await page.click('#new-entry');
-  await expect(page.locator('#view-title')).toHaveText('Erfassen');
-  expect((await state(page)).timer).not.toBeNull();
+  await page.click('[data-pick=sgnor]');
+  await page.locator('input[name=deduct]').click();
+  await page.fill('input[name=hours]', '1');
+  await page.click('button[type=submit]');
+  await page.click('[data-pick=sgnor]');
+  await expect(page.locator('input[name=deduct]')).not.toBeChecked();
+  expect(errors).toEqual([]);
+});
+
+test('Timer aus Erfassen: übernimmt Kategorie, Saldo-Schalter und Notiz', async ({ page }) => {
+  const errors = await openApp(page, { now: '2026-12-05T14:00:00' });
+  await page.click('[data-pick=sgnor]');
+  await page.locator('input[name=deduct]').click(); // aus = Freizeit
+  await page.fill('textarea[name=note]', 'Sitzung');
+  await page.click('#timer-start');
+  await expect(page.locator('#view-title')).toHaveText('Übersicht');
+  await expect(page.locator('#timer-stop')).toBeVisible();
+  await expect(page.locator('#pick-card')).toBeVisible();
+  // Während der Timer läuft: kein zweiter Timer, Erfassen geht trotzdem
+  await page.click('[data-pick=src]');
+  await expect(page.locator('#timer-start')).toHaveCount(0);
+  await tab(page, 'home');
+  await page.clock.fastForward('00:45:00');
+  await page.click('#timer-stop');
+  await expect(page.locator('select[name=cat]')).toHaveValue('sgnor');
+  await expect(page.locator('input[name=deduct]')).not.toBeChecked();
+  await expect(page.locator('textarea[name=note]')).toHaveValue('Sitzung');
+  await expect(page.locator('#timer-start')).toHaveCount(0);
+  await page.click('button[type=submit]');
+  const s = await state(page);
+  expect(s.entries[0]).toMatchObject({ cat: 'sgnor', min: 45, free: true, note: 'Sitzung' });
+  expect(await saldoMin(page)).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test('Beim Bearbeiten gibt es keinen Timer-Knopf', async ({ page }) => {
+  await openApp(page);
+  await addEntry(page, { cat: 'src', hours: '1' });
+  await page.locator('[data-edit]').first().click();
+  await expect(page.locator('#view-title')).toHaveText('Eintrag bearbeiten');
+  await expect(page.locator('#timer-start')).toHaveCount(0);
 });
 
 // ---------- Freizeit ----------
@@ -206,7 +262,7 @@ test('Freizeit: zählt nicht im Saldo, Schalter wird gemerkt, Abschliessen und R
 // ---------- Kategorien ----------
 test('Kategorien: hinzufügen, umbenennen, sortieren, ausblenden', async ({ page }) => {
   const errors = await openApp(page);
-  const chips = () => page.$$eval('[data-start]', (els) => els.map((e) => e.textContent.trim()));
+  const chips = () => page.$$eval('[data-pick]', (els) => els.map((e) => e.textContent.trim()));
   await tab(page, 'settings');
   await page.fill('#nc-name', 'Alpha Projekt');
   await page.click('#nc-add');
