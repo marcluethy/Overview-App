@@ -6,7 +6,8 @@
   'use strict';
 
   const STORE_KEY = 'zeitkonten.v1';
-  const APP_VERSION = '1.4.0';
+  const APP_VERSION = '1.5.0';
+  const SALDO_TAGE_AB_MIN = 20 * 60; // Saldo über 20 h: gross in Tagen anzeigen
   const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
   const MONTHS_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
   const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -199,6 +200,7 @@
     const now = new Date();
     const y = now.getFullYear(), m = now.getMonth();
     const total = totalBalance();
+    const big = Math.abs(total) > SALDO_TAGE_AB_MIN; // grosse Zeile in Tagen statt Stunden
     const ys = sums(state.entries.filter(e => inYear(e, y)));
     const ms = sums(state.entries.filter(e => inMonth(e, y, m)));
     const maxPM = Math.max(ys.plus + ys.minus, 1);
@@ -210,8 +212,9 @@
       ${backupWarn}
       <section class="card">
         <h2>Saldo gesamt</h2>
-        <div class="saldo-big ${cls(total)}">${fmtH(total, true)} h</div>
-        <div class="muted small">${total >= 0 ? 'Guthaben' : 'Rückstand'} ≈ ${fmtDays(Math.abs(total))} Tage à ${String(state.settings.hoursPerDay).replace('.', ',')} h
+        ${big ? `<div class="saldo-big ${cls(total)}"><span>${total > 0 ? '+' : '−'}${fmtDays(Math.abs(total))} <small>Tage</small></span> <span class="saldo-h">${fmtH(total, true)} h</span></div>`
+          : `<div class="saldo-big ${cls(total)}">${fmtH(total, true)} h</div>`}
+        <div class="muted small">${total >= 0 ? 'Guthaben' : 'Rückstand'} ${big ? 'bei' : `≈ ${fmtDays(Math.abs(total))} Tage à`} ${String(state.settings.hoursPerDay).replace('.', ',')} h${big ? ' pro Tag' : ''}
           · ${total > 0 ? 'Du kannst noch abbauen.' : total < 0 ? 'Sanität ist im Minus – einzahlen.' : 'Ausgeglichen.'}</div>
         <div class="balance">
           <div class="muted small" style="margin-bottom:4px">${y}: eingezahlt vs. abgebaut</div>

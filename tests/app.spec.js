@@ -90,6 +90,43 @@ test('Saldo: Sanität minus Ausgleich, Tage mit Stunden pro Tag', async ({ page 
   expect(errors).toEqual([]);
 });
 
+test('Übersicht: Saldo über 20 h steht gross in Tagen, bis und mit 20 h in Stunden', async ({ page }) => {
+  const errors = await openApp(page);
+  const gross = page.locator('.saldo-big');
+  const klein = page.locator('.saldo-big + .muted');
+  const setSaldo = async (min) => {
+    await page.evaluate(([k, m]) => {
+      const s = JSON.parse(JSON.stringify(window.__zeitkonten.state));
+      s.settings.startBalanceMin = m;
+      localStorage.setItem(k, JSON.stringify(s));
+    }, [KEY, min]);
+    await page.reload();
+  };
+
+  await setSaldo(1200);
+  await expect(gross).toHaveText('+20:00 h');
+  await expect(klein).toContainText('Guthaben ≈ 2.4 Tage à 8,4 h');
+
+  await setSaldo(1475);
+  await expect(gross).toHaveText('+2.9 Tage +24:35 h');
+  await expect(gross).toHaveClass(/pos/);
+  await expect(klein).toContainText('Guthaben bei 8,4 h pro Tag');
+
+  await setSaldo(-1200);
+  await expect(gross).toHaveText('−20:00 h');
+
+  await setSaldo(-1475);
+  await expect(gross).toHaveText('−2.9 Tage −24:35 h');
+  await expect(gross).toHaveClass(/neg/);
+  await expect(klein).toContainText('Rückstand bei 8,4 h pro Tag');
+
+  // Sehr hoher Saldo darf die Seite nicht verbreitern
+  await setSaldo(60000);
+  await expect(gross).toContainText('+1000:00 h');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  expect(errors).toEqual([]);
+});
+
 test('Ungültige Eingaben werden nicht gespeichert', async ({ page }) => {
   await openApp(page);
   await addEntry(page, { cat: 'san', hours: 'abc' });

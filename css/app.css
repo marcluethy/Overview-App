@@ -65,6 +65,10 @@ main { padding: 4px 14px 16px; max-width: 720px; margin: 0 auto; }
 .grow { flex: 1; min-width: 0; }
 
 .saldo-big { font-size: 46px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1.05; }
+.saldo-big:has(.saldo-h) { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
+.saldo-big span { white-space: nowrap; }
+.saldo-big small { font-size: 28px; letter-spacing: -0.01em; }
+.saldo-big .saldo-h { font-size: 24px; font-weight: 600; letter-spacing: -0.01em; }
 .pos { color: var(--plus); }
 .neg { color: var(--minus); }
 .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
